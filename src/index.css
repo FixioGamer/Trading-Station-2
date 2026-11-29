@@ -1,0 +1,10 @@
+/* Styles globaux minimaux : tout le reste est dans App.css.
+   (Le gabarit Vite imposait #root à 1126 px, un h1 de 56 px et des titres
+   sombres en thème clair : ces règles sont supprimées.) */
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+}
