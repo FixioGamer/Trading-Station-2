@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://trading-station-nf00.onrender.com/api/$1"
+      "destination": "https://trading-station-2-3iz2.onrender.com/api/$1"
     }
   ]
 }
