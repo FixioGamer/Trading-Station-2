@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
 import {
   AreaSeries,
   CandlestickSeries,
-  ColorType,
   CrosshairMode,
   HistogramSeries,
   LineSeries,
@@ -11,16 +9,11 @@ import {
   TickMarkType,
   createChart,
   type CandlestickData,
-  type ChartOptions,
-  type DeepPartial,
-  type HistogramData,
   type IChartApi,
   type ISeriesApi,
-  type LineData,
   type LogicalRange,
   type Time,
   type UTCTimestamp,
-  type WhitespaceData,
 } from 'lightweight-charts';
 import {
   INDICATOR_MAP,
@@ -30,1593 +23,102 @@ import {
   type IndicatorDef,
   type IndicatorPrefs,
 } from './indicators';
+import {
+  ALL_SYMBOLS,
+  ASSETS,
+  DEFAULT_FAVORITES,
+  DEFAULT_USD_EUR,
+  EMPTY_BARS,
+  EPS,
+  FEE_RATE,
+  HISTORY_TTL_MS,
+  INDEX_SYMBOLS,
+  INITIAL_VISIBLE,
+  INTRADAY,
+  LEVERAGES,
+  LIQ_RATIO,
+  MARGIN_WARNING_RATIO,
+  MAX_SAFETY,
+  MIN_FEE_EUR,
+  PERIODS,
+  SPREAD_RATE,
+  STARTING_CASH,
+  THEME,
+  alignHistogram,
+  alignLine,
+  arrowPercent,
+  askOf,
+  bidOf,
+  calculateATR,
+  calculateBollinger,
+  calculateEMA,
+  calculateMACD,
+  calculateRSI,
+  calculateSMA,
+  calculateStochastic,
+  chartOptions,
+  cleanDecimal,
+  compactNumber,
+  emptyPortfolio,
+  feeFor,
+  formatDuration,
+  getMarketStatus,
+  moneyEUR,
+  moneyUSD,
+  numberFormat,
+  nyFull,
+  nyDay,
+  nyIntraday,
+  parseDecimal,
+  percentFormat,
+  positionNotional,
+  positionPnL,
+  positiveOrUndefined,
+  signClass,
+  toHistData,
+  toLineData,
+  utcDay,
+  watchSize,
+  type AccountState,
+  type Asset,
+  type Candle,
+  type EquityPoint,
+  type LevelType,
+  type OrderType,
+  type Portfolio,
+  type PriceLevel,
+  type QuoteSnapshot,
+  type ServerNotice,
+  type Session,
+  type Settings,
+  type Side,
+  type SortKey,
+  type Tab,
+  type Toast,
+  type Notice,
+  type Period,
+} from './shared';
+import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import './App.css';
 
-/* =========================================================
-   TYPES
-   ========================================================= */
-
-type Tab = 'marches' | 'graphique' | 'portefeuille' | 'ordres';
-type Period = '5min' | '15min' | '1h' | '1day' | '1week' | '1month';
-type Side = 'ACHAT' | 'VENTE';
-type OrderType = 'MARCHÉ' | 'LIMITE' | 'STOP' | 'STOP-LIMITE';
-type OrderStatus = 'EN ATTENTE' | 'EXÉCUTÉ' | 'REJETÉ' | 'ANNULÉ';
-type LevelType = 'SUPPORT' | 'RÉSISTANCE';
-type SortKey = 'symbol' | 'name' | 'price' | 'change' | 'volume';
-
-type Asset = { symbol: string; name: string; sector: string };
-
-type Candle = {
-  time: UTCTimestamp;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-};
-
-type ApiCandle = {
-  time?: string | number;
-  timestamp?: string | number;
-  t?: string | number;
-  open?: number;
-  high?: number;
-  low?: number;
-  close?: number;
-  volume?: number;
-  o?: number;
-  h?: number;
-  l?: number;
-  c?: number;
-  v?: number;
-};
-
-type QuoteSnapshot = {
-  last: number;
-  changePct: number | null;
-  open: number;
-  high: number;
-  low: number;
-  previousClose: number | null;
-  volume: number;
-  updatedAt: string;
-  fetchedAt: number;
-  intraday: boolean;
-  /** Prix issu du flux direct (rafraîchi chaque seconde). */
-  live?: boolean;
-};
-
-/** quantity > 0 : position longue, quantity < 0 : position vendeuse (short). */
-type Position = {
-  symbol: string;
-  name: string;
-  quantity: number;
-  averagePriceUSD: number;
-  averagePriceEUR: number; // prix de revient en EUR au taux du jour d'ouverture
-  lastPriceUSD: number;
-  marginEUR: number;
-  leverage: number;
-  openedAt: number;
-  financedAt: number;
-  stopLoss?: number;
-  takeProfit?: number;
-};
-
-type Order = {
-  id: number;
-  symbol: string;
-  name: string;
-  side: Side;
-  type: OrderType;
-  quantity: number;
-  leverage: number;
-  triggerPrice?: number;
-  limitPrice?: number;
-  stopLoss?: number;
-  takeProfit?: number;
-  stopTriggered: boolean;
-  executionPrice?: number;
-  feeEUR?: number;
-  status: OrderStatus;
-  note?: string;
-  createdAt: string;
-};
-
-type ClosedTrade = {
-  id: number;
-  symbol: string;
-  name: string;
-  direction: 'LONG' | 'SHORT';
-  quantity: number;
-  entryUSD: number;
-  exitUSD: number;
-  pnlEUR: number;
-  feesEUR: number;
-  openedAt: number;
-  closedAt: number;
-  reason: string;
-};
-
-type Portfolio = {
-  cashEUR: number;
-  realizedPnL: number;
-  feesPaidEUR: number;
-  positions: Position[];
-  orders: Order[];
-  trades: ClosedTrade[];
-};
-
-type PriceLevel = { id: number; type: LevelType; price: number };
-type EquityPoint = { t: number; v: number };
-type Settings = { afterHours: boolean };
-
-type Notice = { kind: 'info' | 'success' | 'error'; text: string };
-type Toast = Notice & { id: number };
-
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type LinePoint = LineData<Time> | WhitespaceData<Time>;
-type HistPoint = HistogramData<Time> | WhitespaceData<Time>;
 
-type QuotesProgress = { running: boolean; done: number; total: number; failed: number };
+const SESSION_KEY = 'trading-station-session';
+const SEEN_KEY = 'trading-station-last-seen';
 
-type StoredState = {
-  version: 4;
-  portfolio: Portfolio;
-  favorites: string[];
-  levels: Record<string, PriceLevel[]>;
-  usdEur: string;
-  settings: Settings;
-  equity: EquityPoint[];
-};
-
-/* =========================================================
-   INSTRUMENTS
-   ========================================================= */
-
-const RAW_ASSETS: [string, string, string][] = [
-  ['AAPL', 'Apple', 'Technologie'],
-  ['MSFT', 'Microsoft', 'Technologie'],
-  ['NVDA', 'NVIDIA', 'Semi-conducteurs'],
-  ['AMZN', 'Amazon', 'Distribution'],
-  ['GOOGL', 'Alphabet', 'Technologie'],
-  ['META', 'Meta Platforms', 'Technologie'],
-  ['TSLA', 'Tesla', 'Automobile'],
-  ['AVGO', 'Broadcom', 'Semi-conducteurs'],
-  ['AMD', 'AMD', 'Semi-conducteurs'],
-  ['NFLX', 'Netflix', 'Médias'],
-  ['ORCL', 'Oracle', 'Technologie'],
-  ['CRM', 'Salesforce', 'Technologie'],
-  ['ADBE', 'Adobe', 'Technologie'],
-  ['INTC', 'Intel', 'Semi-conducteurs'],
-  ['QCOM', 'Qualcomm', 'Semi-conducteurs'],
-  ['CSCO', 'Cisco', 'Technologie'],
-  ['IBM', 'IBM', 'Technologie'],
-  ['NOW', 'ServiceNow', 'Technologie'],
-  ['PLTR', 'Palantir', 'Technologie'],
-  ['PANW', 'Palo Alto Networks', 'Technologie'],
-  ['CRWD', 'CrowdStrike', 'Technologie'],
-  ['UBER', 'Uber', 'Mobilité'],
-  ['ABNB', 'Airbnb', 'Voyages'],
-  ['BKNG', 'Booking Holdings', 'Voyages'],
-  ['DIS', 'Disney', 'Médias'],
-  ['KO', 'Coca-Cola', 'Consommation'],
-  ['PEP', 'PepsiCo', 'Consommation'],
-  ['MCD', "McDonald's", 'Consommation'],
-  ['WMT', 'Walmart', 'Distribution'],
-  ['COST', 'Costco', 'Distribution'],
-  ['NKE', 'Nike', 'Consommation'],
-  ['PG', 'Procter & Gamble', 'Consommation'],
-  ['SBUX', 'Starbucks', 'Consommation'],
-  ['JPM', 'JPMorgan Chase', 'Finance'],
-  ['BAC', 'Bank of America', 'Finance'],
-  ['GS', 'Goldman Sachs', 'Finance'],
-  ['MS', 'Morgan Stanley', 'Finance'],
-  ['V', 'Visa', 'Finance'],
-  ['MA', 'Mastercard', 'Finance'],
-  ['AXP', 'American Express', 'Finance'],
-  ['BLK', 'BlackRock', 'Finance'],
-  ['SCHW', 'Charles Schwab', 'Finance'],
-  ['XOM', 'Exxon Mobil', 'Énergie'],
-  ['CVX', 'Chevron', 'Énergie'],
-  ['COP', 'ConocoPhillips', 'Énergie'],
-  ['SLB', 'SLB', 'Énergie'],
-  ['LLY', 'Eli Lilly', 'Santé'],
-  ['JNJ', 'Johnson & Johnson', 'Santé'],
-  ['ABBV', 'AbbVie', 'Santé'],
-  ['MRK', 'Merck', 'Santé'],
-  ['PFE', 'Pfizer', 'Santé'],
-  ['UNH', 'UnitedHealth', 'Santé'],
-  ['AMGN', 'Amgen', 'Santé'],
-  ['ISRG', 'Intuitive Surgical', 'Santé'],
-  ['CAT', 'Caterpillar', 'Industrie'],
-  ['DE', 'Deere', 'Industrie'],
-  ['BA', 'Boeing', 'Industrie'],
-  ['GE', 'GE Aerospace', 'Industrie'],
-  ['HON', 'Honeywell', 'Industrie'],
-  ['UPS', 'UPS', 'Industrie'],
-  ['RTX', 'RTX Corporation', 'Industrie'],
-  ['LMT', 'Lockheed Martin', 'Industrie'],
-  ['F', 'Ford', 'Automobile'],
-  ['GM', 'General Motors', 'Automobile'],
-  ['T', 'AT&T', 'Télécommunications'],
-  ['VZ', 'Verizon', 'Télécommunications'],
-  ['CMCSA', 'Comcast', 'Médias'],
-  ['SPOT', 'Spotify', 'Médias'],
-  ['SPY', 'ETF S&P 500', 'Indices / ETF'],
-  ['QQQ', 'ETF Nasdaq 100', 'Indices / ETF'],
-  ['DIA', 'ETF Dow Jones', 'Indices / ETF'],
-  ['IWM', 'ETF Russell 2000', 'Indices / ETF'],
-  ['VTI', 'ETF marché américain', 'Indices / ETF'],
-  ['GLD', 'ETF Or', 'Matières premières'],
-  ['TLT', 'ETF obligations', 'Obligations'],
-  ['XLF', 'ETF Finance', 'Indices / ETF'],
-  ['XLK', 'ETF Technologie', 'Indices / ETF'],
-  ['XLE', 'ETF Énergie', 'Indices / ETF'],
-  ['XLV', 'ETF Santé', 'Indices / ETF'],
-  ['SMH', 'ETF Semi-conducteurs', 'Indices / ETF'],
-  ['SOXX', 'ETF Semi-conducteurs', 'Indices / ETF'],
-  ['ARKK', 'ETF Innovation', 'Indices / ETF'],
-  ['VNQ', 'ETF immobilier', 'Indices / ETF'],
-  ['USO', 'ETF pétrole', 'Matières premières'],
-  ['EEM', 'ETF marchés émergents', 'Indices / ETF'],
-  ['EFA', 'ETF marchés développés', 'Indices / ETF'],
-];
-
-const ASSETS: Asset[] = RAW_ASSETS.map(([symbol, name, sector]) => ({
-  symbol,
-  name,
-  sector,
-}));
-
-const ASSET_SYMBOLS = new Set(ASSETS.map((asset) => asset.symbol));
-const INDEX_SYMBOLS = ['SPY', 'QQQ', 'DIA', 'IWM'];
-
-/* =========================================================
-   CONSTANTES
-   ========================================================= */
-
-const PERIODS: { value: Period; label: string }[] = [
-  { value: '5min', label: '5 min' },
-  { value: '15min', label: '15 min' },
-  { value: '1h', label: '1 h' },
-  { value: '1day', label: 'Jour' },
-  { value: '1week', label: 'Semaine' },
-  { value: '1month', label: 'Mois' },
-];
-
-const INTRADAY: Period[] = ['5min', '15min', '1h'];
-
-const INITIAL_VISIBLE: Record<Period, number> = {
-  '5min': 78,
-  '15min': 100,
-  '1h': 120,
-  '1day': 130,
-  '1week': 104,
-  '1month': 60,
-};
-
-const STORAGE_KEY = 'trading-station-v4';
-const LEGACY_STORAGE_KEY = 'trading-station-advanced-portfolio-v3';
-const QUOTES_STORAGE_KEY = 'trading-station-quotes-v1';
-
-const STARTING_CASH = 100000;
-const DEFAULT_USD_EUR = '0.92';
-
-// Leviers proposés
-const LEVERAGES = [1, 2, 5, 10, 20, 50, 100, 200, 300, 500];
-const MAX_SAFETY = 0.995; // marge pour que le cours bouge un peu avant l'exécution
-
-// Cadence des cours
-const QUOTE_TTL_MS = 5 * 60 * 1000; // instruments non suivis
-const PRIORITY_TTL_OPEN_MS = 60 * 1000; // suivis, marché ouvert
-const QUOTE_TICK_MS = 30 * 1000;
-const QUOTE_CONCURRENCY = 4;
-const HISTORY_TTL_MS = 45 * 1000;
-
-// Flux direct : dernier prix, une requête pour tous les symboles suivis
-const LIVE_INTERVAL_OPEN_MS = 1000; // séance ouverte : chaque seconde
-const LIVE_INTERVAL_CLOSED_MS = 5000; // hors séance
-const LIVE_MAX_BACKOFF_MS = 15000;
-const LIVE_FRESH_MS = 20000; // au-delà, le chargeur lent reprend la main
-const LIVE_MAX_SYMBOLS = 60;
-
-// Frais et conditions d'exécution
-const SPREAD_RATE = 0.0004; // écart achat/vente total : 0,04 %
-const HALF_SPREAD = SPREAD_RATE / 2;
-const FEE_RATE = 0.0005; // commission 0,05 %
-const MIN_FEE_EUR = 1; // minimum par exécution
-const FINANCING_RATE = 0.06; // 6 % / an sur la part empruntée
-const FINANCING_STEP_MS = 60 * 1000;
-const YEAR_MS = 365 * 24 * 3600 * 1000;
-const LIQ_RATIO = 0.2; // liquidation si la marge restante < 20 % de la marge
-const MARGIN_WARNING_RATIO = 0.45;
-
-const MAX_TRADES = 500;
-const MAX_ORDERS = 400;
-const MAX_EQUITY_POINTS = 3000;
-const EPS = 1e-9;
-
-const EMPTY_BARS: Candle[] = [];
-
-const THEME = {
-  background: '#10151c',
-  text: '#98a5b6',
-  grid: 'rgba(148,163,184,0.07)',
-  border: '#27313f',
-  up: '#2ebd85',
-  down: '#f6465d',
-  upSoft: 'rgba(46,189,133,0.32)',
-  downSoft: 'rgba(246,70,93,0.32)',
-  accent: '#7aa2ff',
-};
-
-/* =========================================================
-   FORMATAGE
-   ========================================================= */
-
-const eurFormat = new Intl.NumberFormat('fr-FR', {
-  style: 'currency',
-  currency: 'EUR',
-  maximumFractionDigits: 2,
-});
-const usdFormat = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 2,
-});
-const numFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
-const compactFormat = new Intl.NumberFormat('fr-FR', {
-  notation: 'compact',
-  maximumFractionDigits: 1,
-});
-
-const moneyEUR = (value: number) => eurFormat.format(value);
-const numberFormat = (value: number) => numFormat.format(value);
-const compactNumber = (value: number) => compactFormat.format(value);
-
-function moneyUSD(value: number | undefined | null): string {
-  if (value === undefined || value === null || !Number.isFinite(value)) {
-    return '—';
-  }
-  return usdFormat.format(value);
-}
-
-function percentFormat(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return '—';
-  }
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)} %`;
-}
-
-/** Variation avec flèche : ▲ en hausse, ▼ en baisse. */
-function arrowPercent(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return '—';
-  }
-  const arrow = Math.abs(value) < 0.005 ? '' : value > 0 ? '▲ ' : '▼ ';
-  return `${arrow}${value >= 0 ? '+' : ''}${value.toFixed(2)} %`;
-}
-
-function signClass(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '';
-  if (Math.abs(value) < 0.005) return '';
-  return value > 0 ? 'pos' : 'neg';
-}
-
-/** Lit un prix saisi avec virgule ou point. Renvoie NaN si vide ou invalide. */
-function parseDecimal(text: string): number {
-  const cleaned = text.trim().replace(/\s/g, '').replace(',', '.');
-  return cleaned === '' ? Number.NaN : Number(cleaned);
-}
-
-/** Ne garde que les chiffres, le point et la virgule. */
-const cleanDecimal = (text: string) => text.replace(/[^0-9.,]/g, '');
-
-function formatDuration(ms: number): string {
-  const minutes = Math.floor(ms / 60000);
-  if (minutes < 60) return `${Math.max(minutes, 1)} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h`;
-  return `${Math.floor(hours / 24)} j`;
-}
-
-const nyIntraday = new Intl.DateTimeFormat('fr-FR', {
-  timeZone: 'America/New_York',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-const nyDay = new Intl.DateTimeFormat('fr-FR', {
-  timeZone: 'America/New_York',
-  day: '2-digit',
-  month: 'short',
-});
-const nyFull = new Intl.DateTimeFormat('fr-FR', {
-  timeZone: 'America/New_York',
-  day: '2-digit',
-  month: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-const utcDay = new Intl.DateTimeFormat('fr-FR', {
-  timeZone: 'UTC',
-  day: '2-digit',
-  month: 'short',
-  year: '2-digit',
-});
-const sessionDayKey = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'America/New_York',
-});
-
-/* =========================================================
-   MARCHÉ AMÉRICAIN
-   Séance régulière : lun-ven, 9h30-16h00 (heure de New York).
-   Les jours fériés ne sont pas gérés.
-   ========================================================= */
-
-const nyClock = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  weekday: 'short',
-  hour: 'numeric',
-  minute: 'numeric',
-  hour12: false,
-});
-
-function getMarketStatus(now: number): { open: boolean; label: string } {
-  const parts = nyClock.formatToParts(new Date(now));
-  const get = (type: string) => parts.find((part) => part.type === type)?.value;
-
-  const weekday = get('weekday');
-  let hour = Number(get('hour'));
-  if (hour === 24) hour = 0;
-  const minutes = hour * 60 + Number(get('minute'));
-
-  if (weekday === 'Sat' || weekday === 'Sun') {
-    return { open: false, label: 'Marché US fermé (week-end)' };
-  }
-  if (minutes < 570) return { open: false, label: 'Marché US : avant l’ouverture' };
-  if (minutes >= 960) return { open: false, label: 'Marché US fermé' };
-  return { open: true, label: 'Marché US ouvert' };
-}
-
-/* =========================================================
-   STOCKAGE
-   ========================================================= */
-
-let idSequence = 0;
-function newId(): number {
-  idSequence = (idSequence + 1) % 1000;
-  return Date.now() * 1000 + idSequence;
-}
-
-function emptyPortfolio(): Portfolio {
-  return {
-    cashEUR: STARTING_CASH,
-    realizedPnL: 0,
-    feesPaidEUR: 0,
-    positions: [],
-    orders: [],
-    trades: [],
-  };
-}
-
-function optionalNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? value
-    : undefined;
-}
-
-function sanitizePortfolio(raw: unknown, fallbackFx: number): Portfolio | null {
-  if (!raw || typeof raw !== 'object') return null;
-
-  const source = raw as Record<string, unknown>;
-
-  if (
-    typeof source.cashEUR !== 'number' ||
-    !Array.isArray(source.positions) ||
-    !Array.isArray(source.orders)
-  ) {
-    return null;
-  }
-
-  const now = Date.now();
-  const positions: Position[] = [];
-
-  for (const item of source.positions as Record<string, unknown>[]) {
-    if (
-      !item ||
-      typeof item.symbol !== 'string' ||
-      typeof item.quantity !== 'number' ||
-      typeof item.averagePriceUSD !== 'number' ||
-      typeof item.lastPriceUSD !== 'number'
-    ) {
-      continue;
-    }
-
-    positions.push({
-      symbol: item.symbol,
-      name: typeof item.name === 'string' ? item.name : item.symbol,
-      quantity: item.quantity,
-      averagePriceUSD: item.averagePriceUSD,
-      averagePriceEUR:
-        typeof item.averagePriceEUR === 'number'
-          ? item.averagePriceEUR
-          : item.averagePriceUSD * fallbackFx,
-      lastPriceUSD: item.lastPriceUSD,
-      marginEUR: Number(item.marginEUR) || 0,
-      leverage: Number(item.leverage) || 1,
-      openedAt: typeof item.openedAt === 'number' ? item.openedAt : now,
-      financedAt: typeof item.financedAt === 'number' ? item.financedAt : now,
-      stopLoss: optionalNumber(item.stopLoss),
-      takeProfit: optionalNumber(item.takeProfit),
-    });
-  }
-
-  const orders = (source.orders as Order[])
-    .filter(
-      (order) =>
-        order &&
-        typeof order.id === 'number' &&
-        typeof order.symbol === 'string' &&
-        typeof order.quantity === 'number',
-    )
-    .map((order) => ({ ...order, stopTriggered: Boolean(order.stopTriggered) }));
-
-  const trades = Array.isArray(source.trades)
-    ? (source.trades as ClosedTrade[]).filter(
-        (trade) =>
-          trade && typeof trade.id === 'number' && typeof trade.pnlEUR === 'number',
-      )
-    : [];
-
-  return {
-    cashEUR: source.cashEUR,
-    realizedPnL: typeof source.realizedPnL === 'number' ? source.realizedPnL : 0,
-    feesPaidEUR: typeof source.feesPaidEUR === 'number' ? source.feesPaidEUR : 0,
-    positions,
-    orders,
-    trades,
-  };
-}
-
-function loadState(): StoredState {
-  const fresh: StoredState = {
-    version: 4,
-    portfolio: emptyPortfolio(),
-    favorites: ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'QQQ'],
-    levels: {},
-    usdEur: DEFAULT_USD_EUR,
-    settings: { afterHours: false },
-    equity: [],
-  };
-
-  if (typeof window === 'undefined') return fresh;
-
+function loadSession(): Session | null {
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
 
-    if (saved) {
-      const parsed = JSON.parse(saved) as Partial<StoredState>;
-      const fx = Number(parsed.usdEur);
-      const portfolio = sanitizePortfolio(
-        parsed.portfolio,
-        Number.isFinite(fx) && fx > 0 ? fx : Number(DEFAULT_USD_EUR),
-      );
+    const parsed = JSON.parse(raw) as Partial<Session>;
 
-      if (portfolio) {
-        return {
-          version: 4,
-          portfolio,
-          favorites: Array.isArray(parsed.favorites)
-            ? parsed.favorites.filter((s) => ASSET_SYMBOLS.has(s))
-            : fresh.favorites,
-          levels:
-            parsed.levels && typeof parsed.levels === 'object'
-              ? parsed.levels
-              : {},
-          usdEur:
-            typeof parsed.usdEur === 'string' ? parsed.usdEur : DEFAULT_USD_EUR,
-          settings: { afterHours: Boolean(parsed.settings?.afterHours) },
-          equity: Array.isArray(parsed.equity)
-            ? parsed.equity.filter(
-                (point) =>
-                  point &&
-                  typeof point.t === 'number' &&
-                  typeof point.v === 'number',
-              )
-            : [],
-        };
-      }
-    }
-
-    // Migration depuis l'ancienne version (positions longues uniquement).
-    const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
-
-    if (legacy) {
-      const portfolio = sanitizePortfolio(
-        JSON.parse(legacy),
-        Number(DEFAULT_USD_EUR),
-      );
-      if (portfolio) return { ...fresh, portfolio };
-    }
-  } catch {
-    // Données illisibles : on repart d'un état propre.
-  }
-
-  return fresh;
-}
-
-function loadStoredQuotes(): Record<string, QuoteSnapshot> {
-  if (typeof window === 'undefined') return {};
-
-  try {
-    const saved = window.localStorage.getItem(QUOTES_STORAGE_KEY);
-    if (!saved) return {};
-
-    const parsed = JSON.parse(saved) as Record<string, QuoteSnapshot>;
-    if (!parsed || typeof parsed !== 'object') return {};
-
-    const clean: Record<string, QuoteSnapshot> = {};
-
-    for (const [symbol, quote] of Object.entries(parsed)) {
-      if (
-        quote &&
-        typeof quote.last === 'number' &&
-        Number.isFinite(quote.last) &&
-        typeof quote.fetchedAt === 'number'
-      ) {
-        clean[symbol] = { ...quote, intraday: Boolean(quote.intraday), live: false };
-      }
-    }
-
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-/* =========================================================
-   API : HISTORIQUE, COURS, RETRY ET CACHE
-   ========================================================= */
-
-class ApiError extends Error {
-  retryable: boolean;
-
-  constructor(message: string, retryable: boolean) {
-    super(message);
-    this.retryable = retryable;
-  }
-}
-
-function toTimestamp(value: string | number | undefined): UTCTimestamp | null {
-  if (value === undefined || value === null) return null;
-
-  let seconds: number;
-
-  if (typeof value === 'number') {
-    seconds = value > 1_000_000_000_000 ? Math.floor(value / 1000) : Math.floor(value);
-  } else {
-    const numeric = Number(value);
-
-    if (value.trim() !== '' && Number.isFinite(numeric)) {
-      seconds =
-        numeric > 1_000_000_000_000 ? Math.floor(numeric / 1000) : Math.floor(numeric);
-    } else {
-      const parsed = Date.parse(value);
-      if (!Number.isFinite(parsed)) return null;
-      seconds = Math.floor(parsed / 1000);
-    }
-  }
-
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-
-  return seconds as UTCTimestamp;
-}
-
-function normalizeCandle(raw: ApiCandle): Candle | null {
-  const time = toTimestamp(raw.time ?? raw.timestamp ?? raw.t);
-
-  const open = Number(raw.open ?? raw.o);
-  const high = Number(raw.high ?? raw.h);
-  const low = Number(raw.low ?? raw.l);
-  const close = Number(raw.close ?? raw.c);
-  const volume = Number(raw.volume ?? raw.v ?? 0);
-
-  if (
-    time === null ||
-    ![open, high, low, close].every(Number.isFinite) ||
-    open <= 0 ||
-    high <= 0 ||
-    low <= 0 ||
-    close <= 0 ||
-    high < low
-  ) {
-    return null;
-  }
-
-  return { time, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0 };
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
-      return;
-    }
-
-    const timer = window.setTimeout(resolve, ms);
-
-    signal.addEventListener(
-      'abort',
-      () => {
-        window.clearTimeout(timer);
-        reject(new DOMException('Aborted', 'AbortError'));
-      },
-      { once: true },
-    );
-  });
-}
-
-async function fetchHistoryOnce(
-  symbol: string,
-  interval: Period,
-  signal: AbortSignal,
-): Promise<Candle[]> {
-  const url =
-    `/api/history?symbol=${encodeURIComponent(symbol)}` +
-    `&interval=${encodeURIComponent(interval)}`;
-
-  const response = await fetch(url, {
-    signal,
-    headers: { Accept: 'application/json' },
-  });
-
-  const text = await response.text();
-
-  let payload: { candles?: ApiCandle[]; error?: string };
-
-  try {
-    payload = JSON.parse(text) as { candles?: ApiCandle[]; error?: string };
-  } catch {
-    throw new ApiError(
-      'Le serveur API ne renvoie pas de JSON. Vérifie le serveur Node.',
-      response.status >= 500,
-    );
-  }
-
-  if (!response.ok || payload.error) {
-    throw new ApiError(
-      payload.error || `Erreur API : ${response.status}`,
-      response.status === 429 || response.status >= 500,
-    );
-  }
-
-  if (!Array.isArray(payload.candles)) {
-    throw new ApiError('La réponse API ne contient pas de tableau de bougies.', false);
-  }
-
-  const candles = payload.candles
-    .map(normalizeCandle)
-    .filter((item): item is Candle => item !== null)
-    .sort((a, b) => Number(a.time) - Number(b.time));
-
-  if (!candles.length) {
-    throw new ApiError(`Aucune bougie disponible pour ${symbol}.`, false);
-  }
-
-  return candles;
-}
-
-/** Nouvelle tentative avec attente croissante (429, 5xx, coupure réseau). */
-async function fetchHistory(
-  symbol: string,
-  interval: Period,
-  signal: AbortSignal,
-): Promise<Candle[]> {
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await fetchHistoryOnce(symbol, interval, signal);
-    } catch (error) {
-      if (signal.aborted) throw error;
-
-      const retryable =
-        error instanceof ApiError ? error.retryable : error instanceof TypeError;
-
-      if (!retryable) throw error;
-
-      lastError = error;
-      await sleep(700 * 2 ** attempt, signal);
-    }
-  }
-
-  throw lastError;
-}
-
-const historyCache = new Map<string, { at: number; candles: Candle[] }>();
-
-async function fetchHistoryCached(
-  symbol: string,
-  interval: Period,
-  signal: AbortSignal,
-  maxAgeMs: number,
-): Promise<Candle[]> {
-  const key = `${symbol}|${interval}`;
-  const cached = historyCache.get(key);
-
-  if (cached && Date.now() - cached.at < maxAgeMs) return cached.candles;
-
-  const candles = await fetchHistory(symbol, interval, signal);
-  historyCache.set(key, { at: Date.now(), candles });
-
-  return candles;
-}
-
-/**
- * Cours = dernière bougie journalière. Pour les instruments suivis
- * (position, ordre, favori, sélection), on affine avec la dernière bougie
- * 5 minutes afin d'obtenir un prix quasi courant.
- */
-async function fetchQuote(
-  symbol: string,
-  signal: AbortSignal,
-  withIntraday: boolean,
-): Promise<QuoteSnapshot> {
-  const daily = await fetchHistoryCached(symbol, '1day', signal, 30_000);
-
-  const latest = daily[daily.length - 1];
-  let previous = daily.length > 1 ? daily[daily.length - 2] : undefined;
-
-  let last = latest.close;
-  let intraday = false;
-
-  if (withIntraday) {
-    try {
-      const fine = await fetchHistoryCached(symbol, '5min', signal, 30_000);
-      const tick = fine[fine.length - 1];
-
-      if (Number(tick.time) >= Number(latest.time)) {
-        last = tick.close;
-        intraday = true;
-
-        // Si la bougie journalière ne correspond pas à la séance du dernier
-        // tick, la référence de variation est la dernière clôture connue.
-        const tickDay = sessionDayKey.format(new Date(Number(tick.time) * 1000));
-        const dailyDay = sessionDayKey.format(new Date(Number(latest.time) * 1000));
-        if (tickDay !== dailyDay) previous = latest;
-      }
-    } catch (error) {
-      if (signal.aborted) throw error;
-      // Repli silencieux sur la bougie journalière.
-    }
-  }
-
-  const changePct =
-    previous && previous.close !== 0
-      ? ((last - previous.close) / previous.close) * 100
+    return typeof parsed.pseudo === 'string' && parsed.pseudo
+      ? { pseudo: parsed.pseudo, pin: typeof parsed.pin === 'string' ? parsed.pin : '' }
       : null;
-
-  return {
-    last,
-    changePct,
-    open: latest.open,
-    high: Math.max(latest.high, last),
-    low: Math.min(latest.low, last),
-    previousClose: previous?.close ?? null,
-    volume: latest.volume,
-    updatedAt: new Date().toLocaleString('fr-FR'),
-    fetchedAt: Date.now(),
-    intraday,
-  };
-}
-
-function synthQuote(bar: Candle): QuoteSnapshot {
-  return {
-    last: bar.close,
-    changePct: null,
-    open: bar.open,
-    high: bar.high,
-    low: bar.low,
-    previousClose: null,
-    volume: bar.volume,
-    updatedAt: new Date().toLocaleString('fr-FR'),
-    fetchedAt: Date.now(),
-    intraday: false,
-  };
-}
-
-type ApiSnapshot = {
-  price: number;
-  time?: string | null;
-  prevClose?: number | null;
-  open?: number;
-  high?: number;
-  low?: number;
-  volume?: number;
-};
-
-/** Derniers prix de plusieurs symboles en une seule requête. */
-async function fetchSnapshots(
-  symbols: string[],
-  signal: AbortSignal,
-): Promise<Record<string, ApiSnapshot>> {
-  const response = await fetch(`/api/snapshots?symbols=${encodeURIComponent(symbols.join(','))}`, {
-    signal,
-    headers: { Accept: 'application/json' },
-  });
-
-  const payload = (await response.json()) as {
-    snapshots?: Record<string, ApiSnapshot>;
-    error?: string;
-  };
-
-  if (!response.ok || payload.error || !payload.snapshots) {
-    throw new ApiError(payload.error || `Erreur API : ${response.status}`, true);
+  } catch {
+    return null;
   }
-
-  return payload.snapshots;
-}
-
-/* =========================================================
-   INDICATEURS TECHNIQUES (affichage de base : MM, EMA, Bollinger, RSI, MACD)
-   Le catalogue étendu se trouve dans indicators.ts.
-   ========================================================= */
-
-function calculateSMA(data: Candle[], period: number): LineData<Time>[] {
-  const result: LineData<Time>[] = [];
-  if (data.length < period) return result;
-
-  let sum = 0;
-
-  for (let i = 0; i < data.length; i++) {
-    sum += data[i].close;
-    if (i >= period) sum -= data[i - period].close;
-    if (i >= period - 1) result.push({ time: data[i].time, value: sum / period });
-  }
-
-  return result;
-}
-
-function calculateEMAValues(values: number[], period: number): number[] {
-  const result = new Array<number>(values.length).fill(Number.NaN);
-  if (values.length < period) return result;
-
-  const multiplier = 2 / (period + 1);
-  let average = values.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
-
-  result[period - 1] = average;
-
-  for (let i = period; i < values.length; i++) {
-    average = values[i] * multiplier + average * (1 - multiplier);
-    result[i] = average;
-  }
-
-  return result;
-}
-
-function calculateEMA(data: Candle[], period: number): LineData<Time>[] {
-  const emaValues = calculateEMAValues(
-    data.map((item) => item.close),
-    period,
-  );
-
-  return data
-    .map((item, index) => ({ time: item.time, value: emaValues[index] }))
-    .filter((item) => Number.isFinite(item.value));
-}
-
-/** Bandes de Bollinger en fenêtre glissante : O(n). */
-function calculateBollinger(data: Candle[], period = 20) {
-  const upper: LineData<Time>[] = [];
-  const middle: LineData<Time>[] = [];
-  const lower: LineData<Time>[] = [];
-
-  let sum = 0;
-  let sumSquares = 0;
-
-  for (let i = 0; i < data.length; i++) {
-    const close = data[i].close;
-    sum += close;
-    sumSquares += close * close;
-
-    if (i >= period) {
-      const old = data[i - period].close;
-      sum -= old;
-      sumSquares -= old * old;
-    }
-
-    if (i >= period - 1) {
-      const average = sum / period;
-      const variance = Math.max(sumSquares / period - average * average, 0);
-      const deviation = Math.sqrt(variance);
-
-      upper.push({ time: data[i].time, value: average + 2 * deviation });
-      middle.push({ time: data[i].time, value: average });
-      lower.push({ time: data[i].time, value: average - 2 * deviation });
-    }
-  }
-
-  return { upper, middle, lower };
-}
-
-function calculateRSI(data: Candle[], period = 14): LineData<Time>[] {
-  if (data.length <= period) return [];
-
-  const result: LineData<Time>[] = [];
-  let averageGain = 0;
-  let averageLoss = 0;
-
-  for (let i = 1; i <= period; i++) {
-    const difference = data[i].close - data[i - 1].close;
-    if (difference > 0) averageGain += difference;
-    else averageLoss += Math.abs(difference);
-  }
-
-  averageGain /= period;
-  averageLoss /= period;
-
-  const getRSI = () => {
-    if (averageGain === 0 && averageLoss === 0) return 50;
-    if (averageLoss === 0) return 100;
-    if (averageGain === 0) return 0;
-    return 100 - 100 / (1 + averageGain / averageLoss);
-  };
-
-  result.push({ time: data[period].time, value: getRSI() });
-
-  for (let i = period + 1; i < data.length; i++) {
-    const difference = data[i].close - data[i - 1].close;
-
-    averageGain = (averageGain * (period - 1) + Math.max(difference, 0)) / period;
-    averageLoss = (averageLoss * (period - 1) + Math.max(-difference, 0)) / period;
-
-    result.push({ time: data[i].time, value: getRSI() });
-  }
-
-  return result;
-}
-
-function calculateMACD(data: Candle[]) {
-  const macd: LineData<Time>[] = [];
-  const signal: LineData<Time>[] = [];
-  const histogram: HistogramData<Time>[] = [];
-
-  if (data.length < 35) return { macd, signal, histogram };
-
-  const closes = data.map((item) => item.close);
-  const fast = calculateEMAValues(closes, 12);
-  const slow = calculateEMAValues(closes, 26);
-
-  const valid: { index: number; value: number }[] = [];
-
-  for (let i = 0; i < data.length; i++) {
-    if (Number.isFinite(fast[i]) && Number.isFinite(slow[i])) {
-      valid.push({ index: i, value: fast[i] - slow[i] });
-    }
-  }
-
-  const signalValues = calculateEMAValues(
-    valid.map((item) => item.value),
-    9,
-  );
-
-  valid.forEach((item, index) => {
-    const time = data[item.index].time;
-    macd.push({ time, value: item.value });
-
-    const signalValue = signalValues[index];
-
-    if (Number.isFinite(signalValue)) {
-      signal.push({ time, value: signalValue });
-
-      const difference = item.value - signalValue;
-
-      histogram.push({
-        time,
-        value: difference,
-        color: difference >= 0 ? THEME.upSoft : THEME.downSoft,
-      });
-    }
-  });
-
-  return { macd, signal, histogram };
-}
-
-/** ATR avec lissage de Wilder. */
-function calculateATR(data: Candle[], period = 14): number | null {
-  if (data.length <= period) return null;
-
-  const ranges: number[] = [];
-
-  for (let i = 1; i < data.length; i++) {
-    const previousClose = data[i - 1].close;
-
-    ranges.push(
-      Math.max(
-        data[i].high - data[i].low,
-        Math.abs(data[i].high - previousClose),
-        Math.abs(data[i].low - previousClose),
-      ),
-    );
-  }
-
-  let atr = ranges.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
-
-  for (let i = period; i < ranges.length; i++) {
-    atr = (atr * (period - 1) + ranges[i]) / period;
-  }
-
-  return atr;
-}
-
-function calculateStochastic(data: Candle[], period = 14) {
-  if (data.length < period) return { k: null as number | null, d: null as number | null };
-
-  const kValues: number[] = [];
-
-  for (let i = period - 1; i < data.length; i++) {
-    let highest = -Infinity;
-    let lowest = Infinity;
-
-    for (let j = i - period + 1; j <= i; j++) {
-      if (data[j].high > highest) highest = data[j].high;
-      if (data[j].low < lowest) lowest = data[j].low;
-    }
-
-    const range = highest - lowest;
-    kValues.push(range === 0 ? 50 : ((data[i].close - lowest) / range) * 100);
-  }
-
-  const recent = kValues.slice(-3);
-
-  return {
-    k: kValues[kValues.length - 1],
-    d: recent.length === 3 ? recent.reduce((sum, v) => sum + v, 0) / 3 : null,
-  };
-}
-
-/**
- * Complète une série d'indicateur avec des points « vides » pour les bougies
- * du début : les index logiques restent identiques à ceux du graphique
- * principal, ce qui permet de synchroniser le zoom.
- */
-function alignLine(bars: Candle[], points: LineData<Time>[]): LinePoint[] {
-  const map = new Map<number, number>();
-  points.forEach((point) => map.set(Number(point.time), point.value));
-
-  return bars.map((bar) => {
-    const value = map.get(Number(bar.time));
-    return value === undefined ? { time: bar.time } : { time: bar.time, value };
-  });
-}
-
-function alignHistogram(bars: Candle[], points: HistogramData<Time>[]): HistPoint[] {
-  const map = new Map<number, HistogramData<Time>>();
-  points.forEach((point) => map.set(Number(point.time), point));
-
-  return bars.map((bar) => map.get(Number(bar.time)) ?? { time: bar.time });
-}
-
-/** Convertit un tableau de valeurs (NaN = vide) en série alignée sur les bougies. */
-function toLineData(bars: Candle[], values: number[] | undefined): LinePoint[] {
-  return bars.map((bar, i) => {
-    const v = values?.[i];
-    return v !== undefined && Number.isFinite(v)
-      ? { time: bar.time, value: v }
-      : { time: bar.time };
-  });
-}
-
-function toHistData(
-  bars: Candle[],
-  values: number[] | undefined,
-  positive: string,
-  negative: string,
-): HistPoint[] {
-  return bars.map((bar, i) => {
-    const v = values?.[i];
-    return v !== undefined && Number.isFinite(v)
-      ? { time: bar.time, value: v, color: v >= 0 ? positive : negative }
-      : { time: bar.time };
-  });
-}
-
-/* =========================================================
-   MOTEUR DU PORTEFEUILLE
-   ========================================================= */
-
-const askOf = (price: number) => price * (1 + HALF_SPREAD);
-const bidOf = (price: number) => price * (1 - HALF_SPREAD);
-const feeFor = (notionalEUR: number) => Math.max(MIN_FEE_EUR, notionalEUR * FEE_RATE);
-
-function positionPnL(position: Position, fx: number): number {
-  return (position.lastPriceUSD * fx - position.averagePriceEUR) * position.quantity;
-}
-
-function positionNotional(position: Position, fx: number): number {
-  return Math.abs(position.quantity) * position.lastPriceUSD * fx;
-}
-
-type FillResult = { portfolio: Portfolio; ok: boolean; message: string };
-
-/**
- * Exécute un ordre au prix donné. Gère l'ouverture, le renforcement,
- * la réduction, la clôture et le retournement (long ↔ short).
- * Les frais sont prélevés sur les liquidités. Les pertes ne sont pas
- * plafonnées : seule la liquidation automatique protège la marge.
- */
-function applyFill(
-  portfolio: Portfolio,
-  orderId: number,
-  fillUSD: number,
-  fx: number,
-  now: number,
-  reason?: string,
-): FillResult {
-  const order = portfolio.orders.find((item) => item.id === orderId);
-
-  if (!order) return { portfolio, ok: false, message: 'Ordre introuvable.' };
-
-  const patchOrder = (patch: Partial<Order>) =>
-    portfolio.orders.map((item) => (item.id === orderId ? { ...item, ...patch } : item));
-
-  const reject = (message: string): FillResult => ({
-    portfolio: { ...portfolio, orders: patchOrder({ status: 'REJETÉ', note: message }) },
-    ok: false,
-    message: `Ordre rejeté : ${message}`,
-  });
-
-  if (!(fillUSD > 0) || !(fx > 0)) return reject('prix ou taux de conversion invalide.');
-
-  const quantity = order.quantity;
-  const direction = order.side === 'ACHAT' ? 1 : -1;
-  const existing = portfolio.positions.find((item) => item.symbol === order.symbol);
-
-  const closesExisting = !!existing && Math.sign(existing.quantity) !== direction;
-  const closingQty = closesExisting ? Math.min(quantity, Math.abs(existing.quantity)) : 0;
-  const openingQty = quantity - closingQty;
-
-  const fillEUR = fillUSD * fx;
-  const fee = feeFor(quantity * fillEUR);
-
-  let cash = portfolio.cashEUR - fee;
-  let realized = portfolio.realizedPnL;
-  let trades = portfolio.trades;
-  let current: Position | null = existing ?? null;
-
-  if (existing && closingQty > 0) {
-    const absQty = Math.abs(existing.quantity);
-    const fraction = closingQty / absQty;
-    const releasedMargin = existing.marginEUR * fraction;
-    const pnl =
-      (fillEUR - existing.averagePriceEUR) * closingQty * Math.sign(existing.quantity);
-
-    cash += releasedMargin + pnl;
-    realized += pnl;
-
-    trades = [
-      {
-        id: newId(),
-        symbol: existing.symbol,
-        name: existing.name,
-        direction: (existing.quantity > 0 ? 'LONG' : 'SHORT') as ClosedTrade['direction'],
-        quantity: closingQty,
-        entryUSD: existing.averagePriceUSD,
-        exitUSD: fillUSD,
-        pnlEUR: pnl,
-        feesEUR: fee * (closingQty / quantity),
-        openedAt: existing.openedAt,
-        closedAt: now,
-        reason: reason ?? order.type,
-      },
-      ...trades,
-    ].slice(0, MAX_TRADES);
-
-    const left = absQty - closingQty;
-
-    current =
-      left > EPS
-        ? {
-            ...existing,
-            quantity: Math.sign(existing.quantity) * left,
-            marginEUR: existing.marginEUR - releasedMargin,
-            lastPriceUSD: fillUSD,
-          }
-        : null;
-  }
-
-  if (openingQty > EPS) {
-    const requiredMargin = (openingQty * fillEUR) / order.leverage;
-
-    if (requiredMargin > cash) return reject('liquidités insuffisantes (marge + frais).');
-
-    cash -= requiredMargin;
-
-    if (current && Math.sign(current.quantity) === direction) {
-      const oldQty = Math.abs(current.quantity);
-      const newQty = oldQty + openingQty;
-
-      current = {
-        ...current,
-        quantity: direction * newQty,
-        averagePriceUSD: (current.averagePriceUSD * oldQty + fillUSD * openingQty) / newQty,
-        averagePriceEUR: (current.averagePriceEUR * oldQty + fillEUR * openingQty) / newQty,
-        lastPriceUSD: fillUSD,
-        marginEUR: current.marginEUR + requiredMargin,
-        leverage: (current.leverage * oldQty + order.leverage * openingQty) / newQty,
-        stopLoss: order.stopLoss ?? current.stopLoss,
-        takeProfit: order.takeProfit ?? current.takeProfit,
-      };
-    } else {
-      current = {
-        symbol: order.symbol,
-        name: order.name,
-        quantity: direction * openingQty,
-        averagePriceUSD: fillUSD,
-        averagePriceEUR: fillEUR,
-        lastPriceUSD: fillUSD,
-        marginEUR: requiredMargin,
-        leverage: order.leverage,
-        openedAt: now,
-        financedAt: now,
-        stopLoss: order.stopLoss,
-        takeProfit: order.takeProfit,
-      };
-    }
-  }
-
-  const positions = portfolio.positions.filter((item) => item.symbol !== order.symbol);
-  if (current) positions.push(current);
-
-  const verb = direction === 1 ? 'Achat' : 'Vente';
-
-  return {
-    portfolio: {
-      ...portfolio,
-      cashEUR: cash,
-      realizedPnL: realized,
-      feesPaidEUR: portfolio.feesPaidEUR + fee,
-      positions,
-      trades,
-      orders: patchOrder({
-        status: 'EXÉCUTÉ',
-        executionPrice: fillUSD,
-        feeEUR: fee,
-        ...(reason ? { note: reason } : {}),
-      }),
-    },
-    ok: true,
-    message: `${verb} de ${numberFormat(quantity)} ${order.symbol} exécuté à ${moneyUSD(fillUSD)} (frais ${moneyEUR(fee)}).`,
-  };
-}
-
-/** Clôture complète d'une position au prix de marché (bid/ask appliqué). */
-function closePosition(
-  portfolio: Portfolio,
-  position: Position,
-  midPrice: number,
-  fx: number,
-  now: number,
-  reason: string,
-): FillResult {
-  const closingLong = position.quantity > 0;
-
-  const order: Order = {
-    id: newId(),
-    symbol: position.symbol,
-    name: position.name,
-    side: closingLong ? 'VENTE' : 'ACHAT',
-    type: 'MARCHÉ',
-    quantity: Math.abs(position.quantity),
-    leverage: position.leverage,
-    stopTriggered: false,
-    status: 'EN ATTENTE',
-    note: reason,
-    createdAt: new Date(now).toLocaleString('fr-FR'),
-  };
-
-  const withOrder: Portfolio = {
-    ...portfolio,
-    orders: [order, ...portfolio.orders].slice(0, MAX_ORDERS),
-  };
-
-  const fill = closingLong ? bidOf(midPrice) : askOf(midPrice);
-
-  return applyFill(withOrder, order.id, fill, fx, now, reason);
-}
-
-/**
- * Moteur d'exécution, appelé à chaque nouveau cours :
- *  1. réévalue les positions et prélève le coût de financement ;
- *  2. exécute les ordres en attente dont la condition est remplie ;
- *  3. déclenche stop-loss, take-profit et liquidations.
- */
-function processPortfolio(
-  input: Portfolio,
-  quotes: Record<string, QuoteSnapshot>,
-  fx: number,
-  canTrade: boolean,
-  now: number,
-): { portfolio: Portfolio; notices: Notice[] } {
-  let portfolio = input;
-  const notices: Notice[] = [];
-
-  // 1. Valorisation et financement
-  let cash = portfolio.cashEUR;
-  let fees = portfolio.feesPaidEUR;
-  let touched = false;
-
-  const marked = portfolio.positions.map((position) => {
-    let next = position;
-    const quote = quotes[position.symbol];
-
-    if (quote && quote.last !== position.lastPriceUSD) {
-      next = { ...next, lastPriceUSD: quote.last };
-    }
-
-    const elapsed = now - position.financedAt;
-
-    if (elapsed >= FINANCING_STEP_MS) {
-      const borrowed =
-        Math.abs(next.quantity) * next.lastPriceUSD * fx * (1 - 1 / next.leverage);
-      const cost = borrowed * FINANCING_RATE * (elapsed / YEAR_MS);
-
-      next = { ...next, financedAt: now };
-
-      if (cost > 0) {
-        cash -= cost;
-        fees += cost;
-      }
-    }
-
-    if (next !== position) touched = true;
-
-    return next;
-  });
-
-  if (touched) {
-    portfolio = { ...portfolio, cashEUR: cash, feesPaidEUR: fees, positions: marked };
-  }
-
-  if (!canTrade) return { portfolio, notices };
-
-  // 2. Ordres en attente
-  const pending = portfolio.orders
-    .filter((order) => order.status === 'EN ATTENTE')
-    .sort((a, b) => a.id - b.id);
-
-  for (const original of pending) {
-    const quote = quotes[original.symbol];
-    if (!quote) continue;
-
-    const order = portfolio.orders.find((item) => item.id === original.id);
-    if (!order || order.status !== 'EN ATTENTE') continue;
-
-    const mid = quote.last;
-    const buying = order.side === 'ACHAT';
-    const executable = buying ? askOf(mid) : bidOf(mid);
-
-    const limitOk = () =>
-      buying ? executable <= (order.limitPrice ?? 0) : executable >= (order.limitPrice ?? Infinity);
-
-    const stopHit = () =>
-      buying ? mid >= (order.triggerPrice ?? Infinity) : mid <= (order.triggerPrice ?? 0);
-
-    let ready = false;
-
-    if (order.type === 'MARCHÉ') ready = true;
-    else if (order.type === 'LIMITE') ready = limitOk();
-    else if (order.type === 'STOP') ready = stopHit();
-    else if (order.type === 'STOP-LIMITE') {
-      const triggered = order.stopTriggered || stopHit();
-
-      if (triggered && !order.stopTriggered) {
-        portfolio = {
-          ...portfolio,
-          orders: portfolio.orders.map((item) =>
-            item.id === order.id ? { ...item, stopTriggered: true } : item,
-          ),
-        };
-        notices.push({
-          kind: 'info',
-          text: `${order.symbol} : stop touché, l’ordre limite est maintenant actif.`,
-        });
-      }
-
-      ready = triggered && limitOk();
-    }
-
-    if (!ready) continue;
-
-    const result = applyFill(portfolio, order.id, executable, fx, now);
-
-    portfolio = result.portfolio;
-    notices.push({ kind: result.ok ? 'success' : 'error', text: result.message });
-  }
-
-  // 3. Stop-loss, take-profit, liquidation
-  for (const snapshot of [...portfolio.positions]) {
-    const position = portfolio.positions.find((item) => item.symbol === snapshot.symbol);
-    const quote = quotes[snapshot.symbol];
-
-    if (!position || !quote) continue;
-
-    const mid = quote.last;
-    const long = position.quantity > 0;
-    let reason: string | null = null;
-
-    if (
-      position.stopLoss !== undefined &&
-      (long ? mid <= position.stopLoss : mid >= position.stopLoss)
-    ) {
-      reason = 'Stop-loss déclenché';
-    } else if (
-      position.takeProfit !== undefined &&
-      (long ? mid >= position.takeProfit : mid <= position.takeProfit)
-    ) {
-      reason = 'Take-profit atteint';
-    } else {
-      const pnl = positionPnL({ ...position, lastPriceUSD: mid }, fx);
-
-      if (position.marginEUR + pnl <= position.marginEUR * LIQ_RATIO) {
-        reason = 'Liquidation : marge insuffisante';
-      }
-    }
-
-    if (!reason) continue;
-
-    const result = closePosition(portfolio, position, mid, fx, now, reason);
-
-    portfolio = result.portfolio;
-    notices.push({
-      kind: reason.startsWith('Take') ? 'success' : 'error',
-      text: `${position.symbol} · ${reason}. ${result.message}`,
-    });
-  }
-
-  return { portfolio, notices };
-}
-
-/* =========================================================
-   GRAPHIQUES : OUTILS
-   ========================================================= */
-
-function chartOptions(
-  element: HTMLElement,
-  height: number,
-  extra: DeepPartial<ChartOptions> = {},
-): DeepPartial<ChartOptions> {
-  return {
-    width: Math.max(element.clientWidth, 280),
-    height,
-    layout: {
-      background: { type: ColorType.Solid, color: THEME.background },
-      textColor: THEME.text,
-      fontFamily: '"IBM Plex Sans", Inter, system-ui, sans-serif',
-      fontSize: 11,
-      attributionLogo: true,
-    },
-    grid: {
-      vertLines: { color: THEME.grid },
-      horzLines: { color: THEME.grid },
-    },
-    ...extra,
-  };
-}
-
-function watchSize(element: HTMLElement, chart: IChartApi, minHeight: number) {
-  const observer = new ResizeObserver(() => {
-    if (element.clientWidth > 0) {
-      chart.applyOptions({
-        width: element.clientWidth,
-        height: Math.max(element.clientHeight, minHeight),
-      });
-    }
-  });
-
-  observer.observe(element);
-
-  return () => observer.disconnect();
 }
 
 /* =========================================================
@@ -1634,7 +136,7 @@ function PriceEdit({
   label: string;
   onCommit: (value: number | undefined) => void;
 }) {
-  const asText = value !== undefined ? String(value) : '';
+  const asText = value !== undefined ? String(Number(value.toFixed(4))) : '';
   const [text, setText] = useState(asText);
 
   useEffect(() => setText(asText), [asText]);
@@ -1712,9 +214,7 @@ function LivePrice({ value }: { value: number | undefined }) {
   );
 }
 
-/**
- * Sous-graphique d'un indicateur : son zoom suit celui du graphique principal.
- */
+/** Sous-graphique d'un indicateur : son zoom suit celui du graphique principal. */
 function IndicatorPane({
   def,
   data,
@@ -1837,12 +337,106 @@ function IndicatorPane({
   );
 }
 
+/** Écran de connexion : un pseudo (et un PIN facultatif). Le compte est créé s'il n'existe pas. */
+function LoginScreen({
+  busy,
+  error,
+  onSubmit,
+}: {
+  busy: boolean;
+  error: string;
+  onSubmit: (pseudo: string, pin: string) => void;
+}) {
+  const [pseudo, setPseudo] = useState('');
+  const [pin, setPin] = useState('');
+
+  return (
+    <div className="login-wrap">
+      <div className="login-card panel">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">T</div>
+          <div className="brand-name">Trading Station</div>
+        </div>
+
+        <h1>Connexion</h1>
+        <p className="muted">
+          Entre ton pseudo. S’il n’existe pas, le compte est créé avec {moneyEUR(STARTING_CASH)} de
+          départ. Ton portefeuille continue d’évoluer même quand tu fermes la page.
+        </p>
+
+        <label className="field-label" htmlFor="login-pseudo">
+          Pseudo
+        </label>
+        <input
+          id="login-pseudo"
+          className="input"
+          value={pseudo}
+          autoFocus
+          autoComplete="username"
+          maxLength={24}
+          placeholder="ex. alex_92"
+          onChange={(event) => setPseudo(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && pseudo.trim() && !busy) onSubmit(pseudo, pin);
+          }}
+        />
+
+        <label className="field-label" htmlFor="login-pin">
+          Code PIN (facultatif, 4 à 12 chiffres)
+        </label>
+        <input
+          id="login-pin"
+          className="input"
+          type="password"
+          inputMode="numeric"
+          autoComplete="current-password"
+          maxLength={12}
+          value={pin}
+          placeholder="Protège ton compte"
+          onChange={(event) => setPin(event.target.value.replace(/\D/g, ''))}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && pseudo.trim() && !busy) onSubmit(pseudo, pin);
+          }}
+        />
+
+        {error && <div className="alert error">{error}</div>}
+
+        <button
+          type="button"
+          className="btn btn-primary block"
+          disabled={busy || !pseudo.trim()}
+          onClick={() => onSubmit(pseudo, pin)}
+        >
+          {busy ? 'Connexion…' : 'Se connecter / créer le compte'}
+        </button>
+
+        <p className="muted login-note">
+          Sans PIN, toute personne qui connaît ton pseudo peut ouvrir ton compte.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 /* =========================================================
    APPLICATION
    ========================================================= */
 
 function App() {
-  const [initial] = useState(loadState);
+  /* ---------- compte ---------- */
+
+  const [session, setSession] = useState<Session | null>(loadSession);
+  const [accountReady, setAccountReady] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [bootError, setBootError] = useState('');
+  const [bootTick, setBootTick] = useState(0);
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [serverInfo, setServerInfo] = useState<{
+    mode: 'delayed' | 'iex' | 'realtime';
+    delayMinutes: number;
+  }>({ mode: 'delayed', delayMinutes: 0 });
+
+  /* ---------- navigation et filtres ---------- */
 
   const [activeTab, setActiveTab] = useState<Tab>('marches');
   const [selectedAsset, setSelectedAsset] = useState<Asset>(ASSETS[0]);
@@ -1856,18 +450,18 @@ function App() {
     dir: 'asc',
   });
 
-  const [favorites, setFavorites] = useState<string[]>(initial.favorites);
-  const [levels, setLevels] = useState<Record<string, PriceLevel[]>>(initial.levels);
-  const [settings, setSettings] = useState<Settings>(initial.settings);
+  /* ---------- données du compte (venant du serveur) ---------- */
 
-  const [quoteCache, setQuoteCache] = useState<Record<string, QuoteSnapshot>>(loadStoredQuotes);
-  const [quotesProgress, setQuotesProgress] = useState<QuotesProgress>({
-    running: false,
-    done: 0,
-    total: 0,
-    failed: 0,
-  });
-  const [quotesTick, setQuotesTick] = useState(0);
+  const [favorites, setFavorites] = useState<string[]>(DEFAULT_FAVORITES);
+  const [levels, setLevels] = useState<Record<string, PriceLevel[]>>({});
+  const [settings, setSettings] = useState<Settings>({ afterHours: false });
+  const [usdEurText, setUsdEurText] = useState(DEFAULT_USD_EUR);
+  const [portfolio, setPortfolio] = useState<Portfolio>(emptyPortfolio);
+  const [equity, setEquity] = useState<EquityPoint[]>([]);
+
+  /* ---------- cours ---------- */
+
+  const [quoteCache, setQuoteCache] = useState<Record<string, QuoteSnapshot>>({});
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
 
   const [chartData, setChartData] = useState<{ key: string; bars: Candle[] }>({
@@ -1877,9 +471,7 @@ function App() {
   const [chartError, setChartError] = useState<{ key: string; message: string } | null>(null);
   const [chartTick, setChartTick] = useState(0);
 
-  const [portfolio, setPortfolio] = useState<Portfolio>(initial.portfolio);
-  const [equity, setEquity] = useState<EquityPoint[]>(initial.equity);
-  const [usdEurText, setUsdEurText] = useState(initial.usdEur);
+  /* ---------- formulaire d'ordre ---------- */
 
   const [side, setSide] = useState<Side>('ACHAT');
   const [orderType, setOrderType] = useState<OrderType>('MARCHÉ');
@@ -1889,7 +481,10 @@ function App() {
   const [stopPrice, setStopPrice] = useState('');
   const [stopLossText, setStopLossText] = useState('');
   const [takeProfitText, setTakeProfitText] = useState('');
+  const [trailingText, setTrailingText] = useState('');
   const [confirmKey, setConfirmKey] = useState('');
+
+  /* ---------- indicateurs ---------- */
 
   const [showMM20, setShowMM20] = useState(true);
   const [showMM50, setShowMM50] = useState(true);
@@ -1901,7 +496,6 @@ function App() {
   const [showRSI, setShowRSI] = useState(true);
   const [showMACD, setShowMACD] = useState(true);
 
-  // Catalogue d'indicateurs : favoris et indicateurs actifs (sauvegardés)
   const [indPrefs, setIndPrefs] = useState<IndicatorPrefs>(loadIndicatorPrefs);
   const [indQuery, setIndQuery] = useState('');
   const [indOpen, setIndOpen] = useState(false);
@@ -1910,18 +504,18 @@ function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [clock, setClock] = useState(() => Date.now());
 
-  // Versions : chaque (re)création d'un graphique relance son effet de données.
   const [mainVersion, setMainVersion] = useState(0);
   const [rsiVersion, setRsiVersion] = useState(0);
   const [macdVersion, setMacdVersion] = useState(0);
   const [equityVersion, setEquityVersion] = useState(0);
+
+  /* ---------- références ---------- */
 
   const mainContainerRef = useRef<HTMLDivElement>(null);
   const rsiContainerRef = useRef<HTMLDivElement>(null);
   const macdContainerRef = useRef<HTMLDivElement>(null);
   const equityContainerRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
-  const importInputRef = useRef<HTMLInputElement>(null);
 
   const mainChartRef = useRef<IChartApi | null>(null);
   const rsiChartRef = useRef<IChartApi | null>(null);
@@ -1949,18 +543,12 @@ function App() {
   const periodRef = useRef<Period>(period);
   const barsRef = useRef<Candle[]>(EMPTY_BARS);
 
+  const sessionRef = useRef<Session | null>(session);
   const quoteCacheRef = useRef(quoteCache);
-  const favoritesRef = useRef(favorites);
-  const selectedRef = useRef(selectedAsset.symbol);
-  const portfolioRef = useRef(portfolio);
   const chartDataRef = useRef(chartData);
-  const forceQuotesRef = useRef(false);
   const marketOpenRef = useRef(false);
-  const quoteBufferRef = useRef<Record<string, QuoteSnapshot>>({});
-  const flushTimerRef = useRef<number | null>(null);
-  const equityNowRef = useRef(STARTING_CASH);
-  const liveSeenRef = useRef<Record<string, number>>({});
-  const activeTabRef = useRef<Tab>('marches');
+  const seenNoticesRef = useRef<Set<number>>(new Set());
+  const savedPrefsRef = useRef('');
 
   /* ---------- valeurs dérivées ---------- */
 
@@ -1978,6 +566,16 @@ function App() {
 
   const selectedQuote = quoteCache[selectedAsset.symbol];
   const currentLevels = levels[selectedAsset.symbol] ?? [];
+
+  // Les positions sont valorisées avec le dernier cours reçu dans le navigateur.
+  const livePositions = useMemo(
+    () =>
+      portfolio.positions.map((position) => {
+        const quote = quoteCache[position.symbol];
+        return quote ? { ...position, lastPriceUSD: quote.last } : position;
+      }),
+    [portfolio.positions, quoteCache],
+  );
 
   const sectors = useMemo(
     () => ['Tous', ...Array.from(new Set(ASSETS.map((asset) => asset.sector))).sort()],
@@ -2035,7 +633,6 @@ function App() {
 
   const loadedQuotesCount = ASSETS.filter((asset) => quoteCache[asset.symbol]).length;
 
-  // Indicateurs de base calculés une seule fois par jeu de bougies.
   const indicators = useMemo(() => {
     const sma20 = calculateSMA(bars, 20);
     const sma50 = calculateSMA(bars, 50);
@@ -2081,7 +678,6 @@ function App() {
     };
   }, [bars]);
 
-  // Catalogue d'indicateurs : calcul des indicateurs actifs.
   const computedInd = useMemo(
     () =>
       indPrefs.active
@@ -2105,18 +701,18 @@ function App() {
   ];
 
   const metrics = useMemo(() => {
-    const usedMargin = portfolio.positions.reduce((sum, p) => sum + p.marginEUR, 0);
-    const unrealized = portfolio.positions.reduce((sum, p) => sum + positionPnL(p, fx), 0);
-    const exposure = portfolio.positions.reduce((sum, p) => sum + positionNotional(p, fx), 0);
+    const usedMargin = livePositions.reduce((sum, p) => sum + p.marginEUR, 0);
+    const unrealized = livePositions.reduce((sum, p) => sum + positionPnL(p, fx), 0);
+    const exposure = livePositions.reduce((sum, p) => sum + positionNotional(p, fx), 0);
     const totalEquity = portfolio.cashEUR + usedMargin + unrealized;
 
-    const atRisk = portfolio.positions.filter((p) => {
+    const atRisk = livePositions.filter((p) => {
       const left = p.marginEUR + positionPnL(p, fx);
       return left <= p.marginEUR * MARGIN_WARNING_RATIO;
     });
 
     return { usedMargin, unrealized, exposure, totalEquity, atRisk };
-  }, [portfolio, fx]);
+  }, [livePositions, portfolio.cashEUR, fx]);
 
   const stats = useMemo(() => {
     const trades = portfolio.trades;
@@ -2151,203 +747,265 @@ function App() {
   const totalPnL = metrics.totalEquity - STARTING_CASH;
 
   // Références synchronisées à chaque rendu.
+  sessionRef.current = session;
   quoteCacheRef.current = quoteCache;
-  favoritesRef.current = favorites;
-  selectedRef.current = selectedAsset.symbol;
-  portfolioRef.current = portfolio;
   chartDataRef.current = chartData;
   marketOpenRef.current = market.open;
-  equityNowRef.current = metrics.totalEquity;
   periodRef.current = period;
   barsRef.current = bars;
-  activeTabRef.current = activeTab;
 
   /* ---------- notifications ---------- */
 
   const notify = useCallback((text: string, kind: Notice['kind'] = 'info') => {
-    const id = newId();
+    const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
 
-    setToasts((current) => [...current.slice(-3), { id, kind, text }]);
+    setToasts((current) => [...current.slice(-4), { id, kind, text }]);
 
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id));
     }, 6500);
   }, []);
 
-  const pushNotices = useCallback(
-    (list: Notice[]) => list.forEach((item) => notify(item.text, item.kind)),
+  /** Affiche les évènements du serveur pas encore vus (stops, exécutions, liquidations…). */
+  const ingestNotices = useCallback(
+    (list: ServerNotice[], initial: boolean, pseudo: string) => {
+      const seen = seenNoticesRef.current;
+      const fresh = list.filter((item) => !seen.has(item.id));
+      list.forEach((item) => seen.add(item.id));
+
+      const seenKey = `${SEEN_KEY}:${pseudo}`;
+
+      if (initial) {
+        const lastSeen = Number(window.localStorage.getItem(seenKey)) || 0;
+        const missed = fresh.filter((item) => item.t > lastSeen);
+
+        missed.slice(-3).forEach((item) => notify(item.text, item.kind));
+
+        if (missed.length > 3) {
+          notify(
+            `Pendant ton absence : ${missed.length - 3} autre(s) évènement(s). Détails dans « Ordres » et « Portefeuille ».`,
+            'info',
+          );
+        }
+      } else {
+        fresh.forEach((item) => notify(item.text, item.kind));
+      }
+
+      try {
+        window.localStorage.setItem(seenKey, String(Date.now()));
+      } catch {
+        // Facultatif.
+      }
+    },
     [notify],
   );
+
+  const applyState = useCallback(
+    (state: AccountState, initial: boolean) => {
+      setPortfolio(state.portfolio);
+      setEquity(state.equity);
+
+      setServerInfo((previous) =>
+        previous.mode === state.mode && previous.delayMinutes === state.delayMinutes
+          ? previous
+          : { mode: state.mode, delayMinutes: state.delayMinutes },
+      );
+
+      if (initial) {
+        savedPrefsRef.current = JSON.stringify({
+          favorites: state.favorites,
+          levels: state.levels,
+          usdEur: state.usdEur,
+          settings: state.settings,
+        });
+
+        setFavorites(state.favorites);
+        setLevels(state.levels);
+        setUsdEurText(state.usdEur);
+        setSettings(state.settings);
+      }
+
+      ingestNotices(state.notices, initial, state.pseudo);
+    },
+    [ingestNotices],
+  );
+
+  const clearSession = useCallback((message = '') => {
+    try {
+      window.localStorage.removeItem(SESSION_KEY);
+    } catch {
+      // Facultatif.
+    }
+
+    sessionRef.current = null;
+    seenNoticesRef.current = new Set();
+    savedPrefsRef.current = '';
+
+    setSession(null);
+    setAccountReady(false);
+    setPortfolio(emptyPortfolio());
+    setEquity([]);
+    setFavorites(DEFAULT_FAVORITES);
+    setLevels({});
+    setSettings({ afterHours: false });
+    setUsdEurText(DEFAULT_USD_EUR);
+    setActiveTab('marches');
+    setAuthError(message);
+  }, []);
+
+  /** Requête authentifiée : une réponse 401 ramène à l'écran de connexion. */
+  const callApi = useCallback(
+    async <T,>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<T> => {
+      try {
+        return await apiRequest<T>(method, path, sessionRef.current, body);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) clearSession(error.message);
+        throw error;
+      }
+    },
+    [clearSession],
+  );
+
+  async function handleLogin(pseudo: string, pin: string) {
+    setLoggingIn(true);
+    setAuthError('');
+
+    try {
+      const result = await apiRequest<{ created: boolean; state: AccountState }>(
+        'POST',
+        '/api/login',
+        null,
+        { pseudo, pin },
+      );
+
+      const next: Session = { pseudo: result.state.pseudo, pin: pin.trim() };
+
+      try {
+        window.localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      } catch {
+        // Facultatif.
+      }
+
+      seenNoticesRef.current = new Set();
+      sessionRef.current = next;
+
+      setSession(next);
+      applyState(result.state, true);
+      setAccountReady(true);
+
+      if (result.created) {
+        notify(`Compte « ${next.pseudo} » créé avec ${moneyEUR(STARTING_CASH)}.`, 'success');
+      }
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Connexion impossible.');
+    } finally {
+      setLoggingIn(false);
+    }
+  }
 
   /* =======================================================
      HORLOGE
      ======================================================= */
 
   useEffect(() => {
-    const id = window.setInterval(() => setClock(Date.now()), 15_000);
+    const id = window.setInterval(() => setClock(Date.now()), 5_000);
     return () => window.clearInterval(id);
   }, []);
 
   /* =======================================================
-     PERSISTANCE (différée)
+     COMPTE : chargement au démarrage puis synchronisation
      ======================================================= */
 
   useEffect(() => {
-    const id = window.setTimeout(() => {
+    if (!session || accountReady) return;
+
+    const controller = new AbortController();
+    let retry: number | undefined;
+
+    apiRequest<AccountState>('GET', '/api/state', session, undefined, controller.signal)
+      .then((state) => {
+        if (controller.signal.aborted) return;
+        applyState(state, true);
+        setAccountReady(true);
+        setBootError('');
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+
+        if (error instanceof ApiError && error.status === 401) {
+          clearSession(error.message);
+          return;
+        }
+
+        setBootError('Serveur injoignable. Nouvelle tentative dans quelques secondes…');
+        retry = window.setTimeout(() => setBootTick((value) => value + 1), 3000);
+      });
+
+    return () => {
+      controller.abort();
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
+  }, [session, accountReady, bootTick, applyState, clearSession]);
+
+  // Le serveur fait tourner le moteur d'ordres : on relit l'état toutes les 3 s.
+  useEffect(() => {
+    if (!session || !accountReady) return;
+
+    let stopped = false;
+
+    const id = window.setInterval(async () => {
+      if (document.hidden || stopped) return;
+
       try {
-        const state: StoredState = {
-          version: 4,
-          portfolio,
-          favorites,
-          levels,
-          usdEur: usdEurText,
-          settings,
-          equity,
-        };
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch {
-        notify('Le navigateur n’a pas pu sauvegarder le portefeuille.', 'error');
+        const state = await apiRequest<AccountState>('GET', '/api/state', sessionRef.current);
+        if (!stopped) applyState(state, false);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) clearSession(error.message);
       }
-    }, 500);
+    }, 3000);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [session, accountReady, applyState, clearSession]);
+
+  // Préférences (favoris, niveaux, taux de change, option hors séance) → serveur.
+  useEffect(() => {
+    if (!accountReady) return;
+
+    const key = JSON.stringify({ favorites, levels, usdEur: usdEurText, settings });
+    if (savedPrefsRef.current === key) return;
+
+    const id = window.setTimeout(() => {
+      apiRequest('PUT', '/api/prefs', sessionRef.current, {
+        favorites,
+        levels,
+        usdEur: usdEurText,
+        settings,
+      })
+        .then(() => {
+          savedPrefsRef.current = key;
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 401) clearSession(error.message);
+          else notify('Préférences non sauvegardées sur le serveur.', 'error');
+        });
+    }, 600);
 
     return () => window.clearTimeout(id);
-  }, [portfolio, favorites, levels, usdEurText, settings, equity, notify]);
+  }, [accountReady, favorites, levels, usdEurText, settings, notify, clearSession]);
 
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      try {
-        window.localStorage.setItem(QUOTES_STORAGE_KEY, JSON.stringify(quoteCacheRef.current));
-      } catch {
-        // Sauvegarde facultative.
-      }
-    }, 10_000);
-
-    return () => window.clearInterval(id);
-  }, []);
-
-  // Favoris et indicateurs actifs
+  // Indicateurs actifs et favoris (stockés dans le navigateur).
   useEffect(() => {
     saveIndicatorPrefs(indPrefs);
   }, [indPrefs]);
 
   /* =======================================================
-     COURS : CHARGEMENT AUTOMATIQUE
-     - instruments suivis (sélection, favoris, positions, ordres) :
-       toutes les minutes pendant la séance, avec prix intraday
-     - autres instruments : toutes les 5 minutes
-     - mises à jour regroupées pour limiter les rendus
-     ======================================================= */
-
-  useEffect(() => {
-    const id = window.setInterval(() => setQuotesTick((value) => value + 1), QUOTE_TICK_MS);
-    return () => window.clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const force = forceQuotesRef.current;
-    forceQuotesRef.current = false;
-
-    const now = Date.now();
-    const open = marketOpenRef.current;
-    const current = portfolioRef.current;
-
-    const held = new Set(current.positions.map((p) => p.symbol));
-    current.orders.forEach((order) => {
-      if (order.status === 'EN ATTENTE') held.add(order.symbol);
-    });
-
-    const watched = new Set<string>([
-      selectedRef.current,
-      ...favoritesRef.current,
-      ...held,
-    ]);
-
-    const score = (symbol: string) =>
-      (symbol === selectedRef.current ? 4 : 0) +
-      (held.has(symbol) ? 2 : 0) +
-      (favoritesRef.current.includes(symbol) ? 1 : 0);
-
-    const ttl = (symbol: string) =>
-      watched.has(symbol) && open ? PRIORITY_TTL_OPEN_MS : QUOTE_TTL_MS;
-
-    const symbols = ASSETS.map((asset) => asset.symbol)
-      .filter((symbol) => {
-        if (now - (liveSeenRef.current[symbol] ?? 0) < LIVE_FRESH_MS) return false;
-        if (force) return true;
-        const cached = quoteCacheRef.current[symbol];
-        return !cached || now - cached.fetchedAt > ttl(symbol) - 5000;
-      })
-      .sort((a, b) => score(b) - score(a));
-
-    if (symbols.length === 0) return;
-
-    const queue = [...symbols];
-    let done = 0;
-    let failed = 0;
-
-    setQuotesProgress({ running: true, done: 0, total: symbols.length, failed: 0 });
-
-    const flush = () => {
-      flushTimerRef.current = null;
-      const batch = quoteBufferRef.current;
-      quoteBufferRef.current = {};
-
-      const fresh = Date.now();
-      for (const symbol of Object.keys(batch)) {
-        if (fresh - (liveSeenRef.current[symbol] ?? 0) < LIVE_FRESH_MS) delete batch[symbol];
-      }
-
-      if (Object.keys(batch).length > 0) {
-        setQuoteCache((cache) => ({ ...cache, ...batch }));
-      }
-    };
-
-    async function worker() {
-      while (queue.length > 0 && !controller.signal.aborted) {
-        const symbol = queue.shift();
-        if (!symbol) return;
-
-        try {
-          const quote = await fetchQuote(symbol, controller.signal, watched.has(symbol));
-          if (controller.signal.aborted) return;
-
-          quoteBufferRef.current[symbol] = quote;
-
-          if (flushTimerRef.current === null) {
-            flushTimerRef.current = window.setTimeout(flush, 400);
-          }
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          failed += 1;
-          console.warn(`Cours indisponible pour ${symbol} :`, error);
-        }
-
-        done += 1;
-        setQuotesProgress({ running: true, done, total: symbols.length, failed });
-      }
-    }
-
-    void Promise.all(
-      Array.from({ length: Math.min(QUOTE_CONCURRENCY, symbols.length) }, () => worker()),
-    ).then(() => {
-      if (controller.signal.aborted) return;
-      setQuotesProgress({ running: false, done, total: symbols.length, failed });
-    });
-
-    return () => controller.abort();
-  }, [quotesTick]);
-
-  function refreshAllQuotes() {
-    forceQuotesRef.current = true;
-    setQuotesTick((value) => value + 1);
-  }
-
-  /* =======================================================
-     FLUX DIRECT : dernier prix chaque seconde (séance ouverte)
-     - une seule requête pour tous les symboles suivis
-     - onglet Marchés : tous les instruments
-     - recul progressif en cas d'erreur (429, serveur coupé)
+     COURS : lus depuis le cache du serveur
+     - une requête pour les ~90 instruments
+     - mode différé : le serveur renouvelle ses données toutes les 15 s
+     - recul progressif en cas d'erreur
      ======================================================= */
 
   useEffect(() => {
@@ -2355,41 +1013,26 @@ function App() {
     let timer: number | undefined;
     let backoff = 0;
 
-    const symbolsToPoll = () => {
-      if (activeTabRef.current === 'marches') return ASSETS.map((asset) => asset.symbol);
-
-      const wanted = new Set<string>([selectedRef.current]);
-      portfolioRef.current.positions.forEach((p) => wanted.add(p.symbol));
-      portfolioRef.current.orders.forEach((o) => {
-        if (o.status === 'EN ATTENTE') wanted.add(o.symbol);
-      });
-      favoritesRef.current.forEach((symbol) => wanted.add(symbol));
-
-      return Array.from(wanted).slice(0, LIVE_MAX_SYMBOLS);
-    };
-
     const tick = async () => {
       if (controller.signal.aborted) return;
-
-      let wait = marketOpenRef.current ? LIVE_INTERVAL_OPEN_MS : LIVE_INTERVAL_CLOSED_MS;
 
       if (document.hidden) {
         timer = window.setTimeout(tick, 2000);
         return;
       }
 
+      let wait = 1000;
+
       try {
-        const snapshots = await fetchSnapshots(symbolsToPoll(), controller.signal);
+        const result = await fetchSnapshots(ALL_SYMBOLS, controller.signal);
         if (controller.signal.aborted) return;
 
         const now = Date.now();
         const cache = quoteCacheRef.current;
         const batch: Record<string, QuoteSnapshot> = {};
 
-        for (const [symbol, snap] of Object.entries(snapshots)) {
+        for (const [symbol, snap] of Object.entries(result.snapshots)) {
           if (!Number.isFinite(snap.price) || snap.price <= 0) continue;
-
-          liveSeenRef.current[symbol] = now;
 
           const before = cache[symbol];
           const previousClose = snap.prevClose ?? before?.previousClose ?? null;
@@ -2407,12 +1050,10 @@ function App() {
             volume: snap.volume ?? before?.volume ?? 0,
             updatedAt: new Date(now).toLocaleString('fr-FR'),
             fetchedAt: now,
-            intraday: true,
-            live: true,
           };
 
           if (
-            before?.live &&
+            before &&
             before.last === next.last &&
             before.changePct === next.changePct &&
             before.high === next.high &&
@@ -2431,13 +1072,14 @@ function App() {
 
         backoff = 0;
         setLiveStatus('live');
+        wait = result.delayMinutes > 0 ? 3000 : marketOpenRef.current ? 1000 : 5000;
       } catch (error) {
         if (controller.signal.aborted) return;
 
-        backoff = Math.min(backoff === 0 ? 2000 : backoff * 2, LIVE_MAX_BACKOFF_MS);
+        backoff = Math.min(backoff === 0 ? 2000 : backoff * 2, 15000);
         wait = backoff;
         setLiveStatus('error');
-        console.warn('Flux direct indisponible :', error);
+        console.warn('Cours indisponibles :', error);
       }
 
       timer = window.setTimeout(tick, wait);
@@ -2480,7 +1122,7 @@ function App() {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        if (chartDataRef.current.key === key) return; // on garde les données affichées
+        if (chartDataRef.current.key === key) return;
 
         setChartError({
           key,
@@ -2492,51 +1134,11 @@ function App() {
   }, [selectedAsset.symbol, period, chartTick]);
 
   /* =======================================================
-     MOTEUR D'EXÉCUTION : ordres, SL/TP, liquidation
-     ======================================================= */
-
-  useEffect(() => {
-    if (fx <= 0) return;
-
-    const current = portfolioRef.current;
-    const result = processPortfolio(current, quoteCache, fx, canTrade, Date.now());
-
-    if (result.portfolio !== current) {
-      portfolioRef.current = result.portfolio;
-      setPortfolio(result.portfolio);
-    }
-
-    if (result.notices.length) pushNotices(result.notices);
-  }, [quoteCache, fx, canTrade, clock, pushNotices]);
-
-  /* =======================================================
-     COURBE D'ÉQUITÉ
-     ======================================================= */
-
-  useEffect(() => {
-    const now = Date.now();
-
-    setEquity((current) => {
-      const last = current[current.length - 1];
-      if (last && now - last.t < 60_000) return current;
-
-      let next = [...current, { t: now, v: equityNowRef.current }];
-
-      if (next.length > MAX_EQUITY_POINTS) {
-        const half = Math.floor(next.length / 2);
-        next = [...next.slice(0, half).filter((_, i) => i % 2 === 0), ...next.slice(half)];
-      }
-
-      return next;
-    });
-  }, [clock]);
-
-  /* =======================================================
      GRAPHIQUE PRINCIPAL
      ======================================================= */
 
   useEffect(() => {
-    if (activeTab !== 'graphique') return;
+    if (activeTab !== 'graphique' || !accountReady) return;
 
     const element = mainContainerRef.current;
     if (!element) return;
@@ -2669,12 +1271,12 @@ function App() {
 
       priceLinesRef.current.clear();
     };
-  }, [activeTab]);
+  }, [activeTab, accountReady]);
 
   /* ---------- RSI ---------- */
 
   useEffect(() => {
-    if (activeTab !== 'graphique' || !showRSI) return;
+    if (activeTab !== 'graphique' || !accountReady || !showRSI) return;
 
     const element = rsiContainerRef.current;
     if (!element) return;
@@ -2731,12 +1333,12 @@ function App() {
       rsiChartRef.current = null;
       rsiSeriesRef.current = null;
     };
-  }, [activeTab, showRSI]);
+  }, [activeTab, accountReady, showRSI]);
 
   /* ---------- MACD ---------- */
 
   useEffect(() => {
-    if (activeTab !== 'graphique' || !showMACD) return;
+    if (activeTab !== 'graphique' || !accountReady || !showMACD) return;
 
     const element = macdContainerRef.current;
     if (!element) return;
@@ -2790,7 +1392,7 @@ function App() {
       macdLineRef.current = null;
       macdSignalRef.current = null;
     };
-  }, [activeTab, showMACD]);
+  }, [activeTab, accountReady, showMACD]);
 
   /* ---------- Données du graphique principal ---------- */
 
@@ -2845,8 +1447,7 @@ function App() {
         `Bas ${latest.low.toFixed(2)}   Clôt. ${latest.close.toFixed(2)}`;
     }
 
-    // Le zoom n'est réinitialisé que lorsqu'on change d'instrument ou de période,
-    // pas à chaque actualisation ni quand on affiche/masque un indicateur.
+    // Le zoom n'est réinitialisé que lorsqu'on change d'instrument ou de période.
     if (fitKeyRef.current !== chartKey) {
       fitKeyRef.current = chartKey;
 
@@ -2859,11 +1460,11 @@ function App() {
     }
   }, [bars, indicators, activeTab, mainVersion, chartKey, period]);
 
-  // La dernière bougie suit le prix direct (séance ouverte uniquement).
+  // La dernière bougie suit le prix reçu (séance ouverte uniquement).
   useEffect(() => {
     const series = candleSeriesRef.current;
     const last = barsRef.current[barsRef.current.length - 1];
-    const price = selectedQuote?.live ? selectedQuote.last : undefined;
+    const price = selectedQuote?.last;
 
     if (activeTab !== 'graphique' || !series || !last || price === undefined || !market.open) return;
 
@@ -2874,7 +1475,7 @@ function App() {
       low: Math.min(last.low, price),
       close: price,
     });
-  }, [selectedQuote?.last, selectedQuote?.live, bars, activeTab, market.open, mainVersion]);
+  }, [selectedQuote?.last, bars, activeTab, market.open, mainVersion]);
 
   useEffect(() => {
     if (activeTab !== 'graphique') return;
@@ -3007,7 +1608,7 @@ function App() {
   /* ---------- Courbe d'équité (onglet portefeuille) ---------- */
 
   useEffect(() => {
-    if (activeTab !== 'portefeuille') return;
+    if (activeTab !== 'portefeuille' || !accountReady) return;
 
     const element = equityContainerRef.current;
     if (!element) return;
@@ -3048,7 +1649,7 @@ function App() {
       equityChartRef.current = null;
       equitySeriesRef.current = null;
     };
-  }, [activeTab]);
+  }, [activeTab, accountReady]);
 
   useEffect(() => {
     const series = equitySeriesRef.current;
@@ -3114,10 +1715,11 @@ function App() {
     }
 
     const symbol = selectedAsset.symbol;
+    const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
 
     setLevels((current) => ({
       ...current,
-      [symbol]: [...(current[symbol] ?? []), { id: newId(), type, price: value }],
+      [symbol]: [...(current[symbol] ?? []), { id, type, price: value }],
     }));
 
     setLevelPrice('');
@@ -3149,6 +1751,7 @@ function App() {
     stopPrice,
     stopLossText,
     takeProfitText,
+    trailingText,
   ].join('|');
 
   const awaitingConfirmation = confirmKey === draftKey;
@@ -3164,7 +1767,7 @@ function App() {
     else estimatedPrice = limitNumber > 0 ? limitNumber : undefined;
   }
 
-  const existingPosition = portfolio.positions.find((p) => p.symbol === selectedAsset.symbol);
+  const existingPosition = livePositions.find((p) => p.symbol === selectedAsset.symbol);
 
   const closingQty =
     existingPosition && Math.sign(existingPosition.quantity) !== direction && quantityNumber > 0
@@ -3185,16 +1788,15 @@ function App() {
 
   const rawLiquidation =
     estimatedPrice && openingQty > 0 && fx > 0
-      ? estimatedPrice +
-        direction * -1 * ((1 - LIQ_RATIO) * previewMargin) / (openingQty * fx)
+      ? estimatedPrice + direction * -1 * ((1 - LIQ_RATIO) * previewMargin) / (openingQty * fx)
       : undefined;
 
-  const liquidationPrice = rawLiquidation !== undefined && rawLiquidation > 0 ? rawLiquidation : undefined;
+  const liquidationPrice =
+    rawLiquidation !== undefined && rawLiquidation > 0 ? rawLiquidation : undefined;
 
-  // Variation défavorable qui liquide la position (au-dessus de 20x).
   const liqMovePct = leverageNumber > 20 ? ((1 - LIQ_RATIO) / leverageNumber) * 100 : null;
 
-  // Quantité maximale : marge + frais ≤ liquidités (minimum de frais inclus).
+  // Quantité maximale : marge + frais ≤ liquidités.
   const maxPriceUSD =
     estimatedPrice ?? (refPrice ? (direction === 1 ? askOf(refPrice) : bidOf(refPrice)) : undefined);
 
@@ -3221,7 +1823,7 @@ function App() {
     maxQuantity = Math.floor((closable + opening) * 1000) / 1000;
   }
 
-  function submitOrder() {
+  async function submitOrder() {
     const price = selectedQuote?.last ?? lastBar?.close;
 
     if (!price || !Number.isFinite(price)) {
@@ -3244,64 +1846,7 @@ function App() {
       return;
     }
 
-    const needsLimit = orderType === 'LIMITE' || orderType === 'STOP-LIMITE';
-    const needsStop = orderType === 'STOP' || orderType === 'STOP-LIMITE';
-
-    if (needsLimit && !(limitNumber > 0)) {
-      notify('Renseigne un prix limite valide.', 'error');
-      return;
-    }
-
-    if (needsStop) {
-      if (!(stopNumber > 0)) {
-        notify('Renseigne un prix de déclenchement valide.', 'error');
-        return;
-      }
-
-      if (side === 'ACHAT' && stopNumber <= price) {
-        notify('Un stop d’achat doit être au-dessus du cours actuel.', 'error');
-        return;
-      }
-
-      if (side === 'VENTE' && stopNumber >= price) {
-        notify('Un stop de vente doit être en dessous du cours actuel.', 'error');
-        return;
-      }
-    }
-
-    const stopLoss = stopLossText.trim() ? parseDecimal(stopLossText) : undefined;
-    const takeProfit = takeProfitText.trim() ? parseDecimal(takeProfitText) : undefined;
-
-    if (
-      (stopLoss !== undefined && !(stopLoss > 0)) ||
-      (takeProfit !== undefined && !(takeProfit > 0))
-    ) {
-      notify('Stop-loss ou take-profit invalide.', 'error');
-      return;
-    }
-
-    const reference = estimatedPrice ?? price;
-
-    if (side === 'ACHAT') {
-      if (stopLoss !== undefined && stopLoss >= reference) {
-        notify('Pour un achat, le stop-loss doit être sous le prix d’entrée.', 'error');
-        return;
-      }
-      if (takeProfit !== undefined && takeProfit <= reference) {
-        notify('Pour un achat, le take-profit doit être au-dessus du prix d’entrée.', 'error');
-        return;
-      }
-    } else {
-      if (stopLoss !== undefined && stopLoss <= reference) {
-        notify('Pour une vente à découvert, le stop-loss doit être au-dessus du prix d’entrée.', 'error');
-        return;
-      }
-      if (takeProfit !== undefined && takeProfit >= reference) {
-        notify('Pour une vente à découvert, le take-profit doit être sous le prix d’entrée.', 'error');
-        return;
-      }
-    }
-
+    // Première pression : on demande confirmation. Le serveur revalide tout à l'envoi.
     if (!awaitingConfirmation) {
       setConfirmKey(draftKey);
       return;
@@ -3309,141 +1854,119 @@ function App() {
 
     setConfirmKey('');
 
-    const order: Order = {
-      id: newId(),
-      symbol: selectedAsset.symbol,
-      name: selectedAsset.name,
-      side,
-      type: orderType,
-      quantity: quantityNumber,
-      leverage: leverageNumber,
-      triggerPrice: needsStop ? stopNumber : undefined,
-      limitPrice: needsLimit ? limitNumber : undefined,
-      stopLoss,
-      takeProfit,
-      stopTriggered: false,
-      status: 'EN ATTENTE',
-      createdAt: new Date().toLocaleString('fr-FR'),
-    };
+    const needsLimit = orderType === 'LIMITE' || orderType === 'STOP-LIMITE';
+    const needsStop = orderType === 'STOP' || orderType === 'STOP-LIMITE';
 
-    const withOrder: Portfolio = {
-      ...portfolio,
-      orders: [order, ...portfolio.orders].slice(0, MAX_ORDERS),
-    };
-
-    const quotes = quoteCache[order.symbol]
-      ? quoteCache
-      : lastBar
-        ? { ...quoteCache, [order.symbol]: synthQuote(lastBar) }
-        : quoteCache;
-
-    const result = processPortfolio(withOrder, quotes, fx, canTrade, Date.now());
-
-    setPortfolio(result.portfolio);
-    portfolioRef.current = result.portfolio;
-
-    const stillPending = result.portfolio.orders.find(
-      (item) => item.id === order.id && item.status === 'EN ATTENTE',
-    );
-
-    if (result.notices.length) pushNotices(result.notices);
-
-    if (stillPending) {
-      notify(
-        !canTrade
-          ? 'Marché fermé : l’ordre part à l’ouverture de la séance.'
-          : orderType === 'MARCHÉ'
-            ? 'Ordre enregistré.'
-            : 'Ordre enregistré : il sera exécuté dès que le seuil est atteint.',
-        'info',
+    try {
+      const result = await callApi<{ state: AccountState; pending: boolean }>(
+        'POST',
+        '/api/order',
+        {
+          symbol: selectedAsset.symbol,
+          name: selectedAsset.name,
+          side,
+          type: orderType,
+          quantity: quantityNumber,
+          leverage: leverageNumber,
+          limitPrice: needsLimit ? limitNumber : undefined,
+          triggerPrice: needsStop ? stopNumber : undefined,
+          stopLoss: positiveOrUndefined(stopLossText),
+          takeProfit: positiveOrUndefined(takeProfitText),
+          trailingPct: positiveOrUndefined(trailingText),
+        },
       );
+
+      applyState(result.state, false);
+
+      if (result.pending) {
+        notify(
+          !canTrade
+            ? 'Marché fermé : l’ordre part à l’ouverture de la séance.'
+            : orderType === 'MARCHÉ'
+              ? 'Ordre enregistré.'
+              : 'Ordre enregistré : il sera exécuté dès que le seuil est atteint.',
+          'info',
+        );
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) return;
+      notify(error instanceof Error ? error.message : 'Ordre refusé.', 'error');
     }
   }
 
-  function cancelOrder(id: number) {
-    setPortfolio((current) => ({
-      ...current,
-      orders: current.orders.map((order) =>
-        order.id === id && order.status === 'EN ATTENTE'
-          ? { ...order, status: 'ANNULÉ' as const }
-          : order,
-      ),
-    }));
+  async function cancelOrder(id: number) {
+    try {
+      const result = await callApi<{ state: AccountState }>('POST', `/api/order/${id}/cancel`, {});
+      applyState(result.state, false);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        notify('Annulation impossible.', 'error');
+      }
+    }
   }
 
-  function closePositionManually(symbol: string) {
-    const position = portfolio.positions.find((item) => item.symbol === symbol);
-    if (!position) return;
-
+  async function closePositionManually(symbol: string) {
     if (!canTrade) {
       notify('Marché fermé : la clôture n’est possible qu’en séance.', 'error');
       return;
     }
 
-    if (fx <= 0) {
-      notify('Entre un taux USD/EUR valide.', 'error');
-      return;
-    }
-
-    const price = quoteCache[symbol]?.last ?? position.lastPriceUSD;
-    const result = closePosition(portfolio, position, price, fx, Date.now(), 'Clôture manuelle');
-
-    setPortfolio(result.portfolio);
-    notify(result.message, result.ok ? 'success' : 'error');
-  }
-
-  function updatePositionLevel(
-    symbol: string,
-    field: 'stopLoss' | 'takeProfit',
-    value: number | undefined,
-  ) {
-    const position = portfolio.positions.find((item) => item.symbol === symbol);
-    if (!position) return;
-
-    const price = position.lastPriceUSD;
-    const long = position.quantity > 0;
-
-    if (value !== undefined) {
-      const wrongSide =
-        field === 'stopLoss' ? (long ? value >= price : value <= price) : long ? value <= price : value >= price;
-
-      if (wrongSide) {
-        notify(
-          field === 'stopLoss'
-            ? `Le stop-loss doit être ${long ? 'sous' : 'au-dessus du'} cours actuel.`
-            : `Le take-profit doit être ${long ? 'au-dessus du' : 'sous le'} cours actuel.`,
-          'error',
-        );
-        return;
+    try {
+      const result = await callApi<{ state: AccountState }>(
+        'POST',
+        `/api/position/${encodeURIComponent(symbol)}/close`,
+        {},
+      );
+      applyState(result.state, false);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        notify(error instanceof Error ? error.message : 'Clôture impossible.', 'error');
       }
     }
-
-    setPortfolio((current) => ({
-      ...current,
-      positions: current.positions.map((item) =>
-        item.symbol === symbol ? { ...item, [field]: value } : item,
-      ),
-    }));
   }
 
-  function resetPortfolio() {
+  async function updatePositionLevel(
+    symbol: string,
+    field: 'stopLoss' | 'takeProfit' | 'trailingPct',
+    value: number | undefined,
+  ) {
+    try {
+      const result = await callApi<{ state: AccountState }>(
+        'POST',
+        `/api/position/${encodeURIComponent(symbol)}/levels`,
+        { [field]: value ?? null },
+      );
+      applyState(result.state, false);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        notify(error instanceof Error ? error.message : 'Modification refusée.', 'error');
+      }
+    }
+  }
+
+  async function resetPortfolio() {
     const accepted = window.confirm(
       'Réinitialiser le portefeuille à 100 000 € et effacer positions, ordres, historique et courbe ?',
     );
 
     if (!accepted) return;
 
-    const fresh = emptyPortfolio();
-    portfolioRef.current = fresh;
-
-    setPortfolio(fresh);
-    setEquity([]);
-    notify('Portefeuille réinitialisé.', 'success');
+    try {
+      const result = await callApi<{ state: AccountState }>('POST', '/api/reset', {});
+      seenNoticesRef.current = new Set();
+      applyState(result.state, false);
+      notify('Portefeuille réinitialisé.', 'success');
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        notify('Réinitialisation impossible.', 'error');
+      }
+    }
   }
 
   function exportData() {
-    const state: StoredState = {
-      version: 4,
+    const data = {
+      pseudo: session?.pseudo,
+      exportedAt: new Date().toISOString(),
       portfolio,
       favorites,
       levels,
@@ -3452,47 +1975,16 @@ function App() {
       equity,
     };
 
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
 
     link.href = url;
-    link.download = `trading-station-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `trading-station-${session?.pseudo ?? 'compte'}-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
 
     URL.revokeObjectURL(url);
     notify('Sauvegarde exportée.', 'success');
-  }
-
-  function importData(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-
-    if (!file) return;
-
-    file
-      .text()
-      .then((text) => {
-        const parsed = JSON.parse(text) as Partial<StoredState>;
-        const imported = sanitizePortfolio(parsed.portfolio, fx || Number(DEFAULT_USD_EUR));
-
-        if (!imported) throw new Error('format invalide');
-
-        if (!window.confirm('Remplacer le portefeuille actuel par cette sauvegarde ?')) return;
-
-        portfolioRef.current = imported;
-        setPortfolio(imported);
-
-        if (Array.isArray(parsed.favorites)) {
-          setFavorites(parsed.favorites.filter((s) => ASSET_SYMBOLS.has(s)));
-        }
-        if (parsed.levels && typeof parsed.levels === 'object') setLevels(parsed.levels);
-        if (typeof parsed.usdEur === 'string') setUsdEurText(parsed.usdEur);
-        if (Array.isArray(parsed.equity)) setEquity(parsed.equity);
-
-        notify('Sauvegarde importée.', 'success');
-      })
-      .catch(() => notify('Fichier de sauvegarde illisible.', 'error'));
   }
 
   /* =======================================================
@@ -3502,7 +1994,6 @@ function App() {
   const chartPrice = selectedQuote?.last ?? lastBar?.close;
   const dailyVariation = selectedQuote?.changePct ?? null;
 
-  // Titre de l'onglet : symbole et prix courant
   useEffect(() => {
     const priceText = chartPrice !== undefined ? moneyUSD(chartPrice) : null;
     document.title = priceText
@@ -3510,23 +2001,22 @@ function App() {
       : `${selectedAsset.symbol} · Trading Station`;
   }, [selectedAsset.symbol, chartPrice]);
 
-  const quotesStatusText = quotesProgress.running
-    ? `Actualisation… ${quotesProgress.done}/${quotesProgress.total}`
-    : quotesProgress.failed > 0
-      ? `${loadedQuotesCount}/${ASSETS.length} cours · ${quotesProgress.failed} indisponible(s)`
-      : `${loadedQuotesCount}/${ASSETS.length} cours à jour`;
+  const delayed = serverInfo.delayMinutes > 0;
 
-  const liveActive = liveStatus === 'live' && selectedQuote?.live;
+  const quotesStatusText =
+    liveStatus === 'error'
+      ? 'Cours indisponibles : nouvelle tentative…'
+      : `${loadedQuotesCount}/${ASSETS.length} cours reçus`;
 
-  const quoteAgeText = liveActive
-    ? market.open
-      ? 'En direct · actualisé chaque seconde'
-      : 'En direct · marché fermé, actualisé toutes les 5 s'
-    : selectedQuote
-      ? `${selectedQuote.intraday ? 'Prix 5 min' : 'Clôture journalière'}, mis à jour il y a ${formatDuration(clock - selectedQuote.fetchedAt)}`
-      : quotesProgress.running
-        ? 'Chargement du cours…'
-        : 'Cours non chargé';
+  const quoteAgeText = !selectedQuote
+    ? 'Chargement du cours…'
+    : liveStatus === 'error'
+      ? 'Flux interrompu : dernier cours connu'
+      : delayed
+        ? `Données consolidées (SIP) différées de ${serverInfo.delayMinutes} min`
+        : serverInfo.mode === 'iex'
+          ? 'En direct · échanges IEX uniquement'
+          : 'En direct';
 
   const navItems: { id: Tab; label: string }[] = [
     { id: 'marches', label: 'Marchés' },
@@ -3556,6 +2046,50 @@ function App() {
       </button>
     </th>
   );
+
+  const toastStack = (
+    <div className="toast-stack" role="status" aria-live="polite">
+      {toasts.map((toast) => (
+        <div key={toast.id} className={`toast ${toast.kind}`}>
+          {toast.text}
+        </div>
+      ))}
+    </div>
+  );
+
+  /* =======================================================
+     ÉCRANS : connexion et chargement du compte
+     ======================================================= */
+
+  if (!session) {
+    return (
+      <div className="app">
+        <LoginScreen busy={loggingIn} error={authError} onSubmit={handleLogin} />
+        {toastStack}
+      </div>
+    );
+  }
+
+  if (!accountReady) {
+    return (
+      <div className="app">
+        <div className="login-wrap">
+          <div className="login-card panel">
+            <div className="brand">
+              <div className="brand-mark" aria-hidden="true">T</div>
+              <div className="brand-name">Trading Station</div>
+            </div>
+            <h1>Connexion au compte « {session.pseudo} »…</h1>
+            {bootError && <div className="alert warn">{bootError}</div>}
+            <button type="button" className="btn block" onClick={() => clearSession()}>
+              Changer de compte
+            </button>
+          </div>
+        </div>
+        {toastStack}
+      </div>
+    );
+  }
 
   /* =======================================================
      RENDU
@@ -3593,14 +2127,22 @@ function App() {
             className={`live-pill ${liveStatus}`}
             title={
               liveStatus === 'live'
-                ? 'Prix rafraîchis en continu'
+                ? delayed
+                  ? `Cours consolidés, différés de ${serverInfo.delayMinutes} min (plan gratuit)`
+                  : 'Prix rafraîchis en continu'
                 : liveStatus === 'error'
-                  ? 'Flux direct interrompu : nouvelle tentative automatique'
-                  : 'Connexion au flux direct…'
+                  ? 'Cours interrompus : nouvelle tentative automatique'
+                  : 'Connexion aux cours…'
             }
           >
             <i aria-hidden="true" />
-            {liveStatus === 'live' ? 'Direct' : liveStatus === 'error' ? 'Hors ligne' : 'Connexion…'}
+            {liveStatus === 'live'
+              ? delayed
+                ? `Différé ${serverInfo.delayMinutes} min`
+                : 'Direct'
+              : liveStatus === 'error'
+                ? 'Hors ligne'
+                : 'Connexion…'}
           </span>
           <span className={`market-pill ${market.open ? 'open' : 'closed'}`}>
             <i aria-hidden="true" />
@@ -3609,6 +2151,14 @@ function App() {
           <span className="equity-figure" title="Valeur nette estimée">
             {moneyEUR(metrics.totalEquity)}
           </span>
+          <button
+            type="button"
+            className="btn btn-sm user-btn"
+            title="Se déconnecter (ton portefeuille continue d’évoluer sur le serveur)"
+            onClick={() => clearSession()}
+          >
+            {session.pseudo} · Quitter
+          </button>
         </div>
       </header>
 
@@ -3619,18 +2169,14 @@ function App() {
             <div className="page-head">
               <div>
                 <h1>Marchés</h1>
+                <p className="page-sub">
+                  Les indices sont suivis via des ETF (SPY, QQQ, DIA, IWM) : leur cours n’est pas
+                  celui de l’indice lui-même.
+                </p>
               </div>
 
               <div className="head-actions">
                 <span className="muted">{quotesStatusText}</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={refreshAllQuotes}
-                  disabled={quotesProgress.running}
-                >
-                  {quotesProgress.running ? 'Actualisation…' : 'Actualiser'}
-                </button>
               </div>
             </div>
 
@@ -3962,7 +2508,7 @@ function App() {
                 <div className="level-editor">
                   <div className="level-copy">
                     <strong>Supports et résistances</strong>
-                    <span>Tes niveaux sont sauvegardés pour {selectedAsset.symbol}.</span>
+                    <span>Tes niveaux sont sauvegardés sur ton compte pour {selectedAsset.symbol}.</span>
                   </div>
 
                   <input
@@ -4008,17 +2554,19 @@ function App() {
               <aside className="chart-side">
                 <div className="panel side-card">
                   <h3>Analyse technique</h3>
-                  {[
-                    ['RSI 14', indicators.last.rsi, 2],
-                    ['MACD', indicators.last.macd, 3],
-                    ['Signal MACD', indicators.last.signal, 3],
-                    ['Histogramme', indicators.last.histogram, 3],
-                    ['Stochastique %K', indicators.last.stochK, 2],
-                    ['Stochastique %D', indicators.last.stochD, 2],
-                  ].map(([label, value, digits]) => (
-                    <div className="side-row" key={label as string}>
-                      <span>{label as string}</span>
-                      <strong>{value === null ? '—' : (value as number).toFixed(digits as number)}</strong>
+                  {(
+                    [
+                      ['RSI 14', indicators.last.rsi, 2],
+                      ['MACD', indicators.last.macd, 3],
+                      ['Signal MACD', indicators.last.signal, 3],
+                      ['Histogramme', indicators.last.histogram, 3],
+                      ['Stochastique %K', indicators.last.stochK, 2],
+                      ['Stochastique %D', indicators.last.stochD, 2],
+                    ] as [string, number | null, number][]
+                  ).map(([label, value, digits]) => (
+                    <div className="side-row" key={label}>
+                      <span>{label}</span>
+                      <strong>{value === null ? '—' : value.toFixed(digits)}</strong>
                     </div>
                   ))}
                   <div className="side-row">
@@ -4054,6 +2602,12 @@ function App() {
                       </strong>
                       <span>Prix moyen : {moneyUSD(existingPosition.averagePriceUSD)}</span>
                       <span>Marge : {moneyEUR(existingPosition.marginEUR)}</span>
+                      {existingPosition.stopLoss !== undefined && (
+                        <span>
+                          {existingPosition.trailingPct ? 'Stop suiveur' : 'Stop-loss'} :{' '}
+                          {moneyUSD(existingPosition.stopLoss)}
+                        </span>
+                      )}
                       <span className={signClass(positionPnL(existingPosition, fx))}>
                         Résultat latent : {moneyEUR(positionPnL(existingPosition, fx))}
                       </span>
@@ -4080,24 +2634,17 @@ function App() {
           <section className="stack">
             <div className="page-head">
               <div>
-                <h1>Mon portefeuille</h1>
-                <p className="page-sub">Capital de départ : {moneyEUR(STARTING_CASH)}.</p>
+                <h1>Portefeuille de {session.pseudo}</h1>
+                <p className="page-sub">
+                  Capital de départ : {moneyEUR(STARTING_CASH)}. Les ordres, stops et liquidations
+                  sont gérés par le serveur, même quand cette page est fermée.
+                </p>
               </div>
 
               <div className="head-actions">
                 <button type="button" className="btn" onClick={exportData}>
                   Exporter
                 </button>
-                <button type="button" className="btn" onClick={() => importInputRef.current?.click()}>
-                  Importer
-                </button>
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept="application/json"
-                  hidden
-                  onChange={importData}
-                />
                 <button type="button" className="btn btn-danger" onClick={resetPortfolio}>
                   Réinitialiser
                 </button>
@@ -4145,11 +2692,11 @@ function App() {
             <div className="panel pad">
               <div className="section-title">
                 <h2>Évolution de la valeur nette</h2>
-                <span className="muted">Un point par minute d’utilisation</span>
+                <span className="muted">Un point par minute, même hors ligne</span>
               </div>
 
               {equity.length <= 1 && (
-                <div className="empty">La courbe apparaît après quelques minutes d’utilisation.</div>
+                <div className="empty">La courbe apparaît après quelques minutes.</div>
               )}
               <div
                 className={`chart-box equity ${equity.length <= 1 ? 'hidden-chart' : ''}`}
@@ -4227,7 +2774,7 @@ function App() {
             <div className="panel pad">
               <div className="section-title">
                 <h2>Positions ouvertes</h2>
-                <span className="muted">{portfolio.positions.length} position(s)</span>
+                <span className="muted">{livePositions.length} position(s)</span>
               </div>
 
               <div className="table-wrap">
@@ -4242,6 +2789,7 @@ function App() {
                       <th className="num">Marge</th>
                       <th className="num">Résultat latent</th>
                       <th>Stop-loss</th>
+                      <th>Suiveur (%)</th>
                       <th>Take-profit</th>
                       <th className="num">Liquidation</th>
                       <th />
@@ -4249,14 +2797,14 @@ function App() {
                   </thead>
 
                   <tbody>
-                    {portfolio.positions.map((position) => {
+                    {livePositions.map((position) => {
                       const pnl = positionPnL(position, fx);
                       const absQty = Math.abs(position.quantity);
                       const liquidation =
                         fx > 0
                           ? position.averagePriceEUR / fx -
-                            Math.sign(position.quantity) *
-                              ((1 - LIQ_RATIO) * position.marginEUR) / (absQty * fx)
+                            (Math.sign(position.quantity) * ((1 - LIQ_RATIO) * position.marginEUR)) /
+                              (absQty * fx)
                           : undefined;
 
                       return (
@@ -4288,6 +2836,17 @@ function App() {
                               label={`Stop-loss ${position.symbol}`}
                               onCommit={(value) => updatePositionLevel(position.symbol, 'stopLoss', value)}
                             />
+                            {position.trailingPct ? (
+                              <small className="cell-sub">suit le {position.quantity > 0 ? 'plus haut' : 'plus bas'}</small>
+                            ) : null}
+                          </td>
+                          <td>
+                            <PriceEdit
+                              value={position.trailingPct}
+                              placeholder="Aucun"
+                              label={`Stop suiveur en pourcentage ${position.symbol}`}
+                              onCommit={(value) => updatePositionLevel(position.symbol, 'trailingPct', value)}
+                            />
                           </td>
                           <td>
                             <PriceEdit
@@ -4315,7 +2874,7 @@ function App() {
                   </tbody>
                 </table>
 
-                {portfolio.positions.length === 0 && (
+                {livePositions.length === 0 && (
                   <div className="empty">
                     Ton portefeuille est vide.
                     <button type="button" className="btn btn-primary" onClick={() => setActiveTab('marches')}>
@@ -4381,6 +2940,12 @@ function App() {
             <div className="page-head">
               <div>
                 <h1>Ordres et exécutions</h1>
+                {delayed && (
+                  <p className="page-sub">
+                    Les ordres s’exécutent sur des cours différés de {serverInfo.delayMinutes} min
+                    (plan gratuit d’Alpaca).
+                  </p>
+                )}
               </div>
 
               <span className={`market-pill ${market.open ? 'open' : 'closed'}`}>
@@ -4571,6 +3136,24 @@ function App() {
                   </div>
                 </div>
 
+                <label className="field-label" htmlFor="order-trail">
+                  Stop suiveur en % (option)
+                </label>
+                <input
+                  id="order-trail"
+                  className="input"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="ex. 5 : le stop reste 5 % sous le plus haut"
+                  value={trailingText}
+                  onChange={(event) => setTrailingText(cleanDecimal(event.target.value))}
+                />
+                <p className="muted">
+                  Le stop monte avec le cours (ou descend si tu es en vente à découvert) et ne recule
+                  jamais.
+                </p>
+
                 <div className="preview">
                   <div>
                     <span>Cours de référence</span>
@@ -4745,13 +3328,7 @@ function App() {
         )}
       </main>
 
-      <div className="toast-stack" role="status" aria-live="polite">
-        {toasts.map((toast) => (
-          <div key={toast.id} className={`toast ${toast.kind}`}>
-            {toast.text}
-          </div>
-        ))}
-      </div>
+      {toastStack}
     </div>
   );
 }

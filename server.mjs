@@ -1,29 +1,83 @@
+/* =========================================================
+   TRADING STATION : SERVEUR
+   - cours Alpaca récupérés UNE fois par le serveur, puis servis
+     depuis un cache (le nombre de visiteurs n'affecte pas le quota)
+   - comptes par pseudo (PIN facultatif), sauvegardés dans ./data
+   - moteur d'ordres exécuté côté serveur : ton portefeuille évolue
+     même quand ton navigateur est fermé
+   - stop suiveur (trailing stop)
+
+   .env :
+     ALPACA_API_KEY=...
+     ALPACA_SECRET_KEY=...
+     ALPACA_MODE=delayed        # delayed (défaut) | iex | realtime
+     ALPACA_DELAY_MINUTES=16    # seulement pour delayed
+     PORT=3001
+     CORS_ORIGIN=http://localhost:5173
+
+   Modes :
+     delayed  → flux SIP consolidé (chiffres identiques aux sites officiels),
+                avec ~15 min de retard : c'est la limite du plan gratuit.
+     iex      → temps réel, mais seulement les échanges d'IEX
+                (variations % parfois fausses).
+     realtime → SIP temps réel : nécessite l'abonnement payant d'Alpaca.
+   ========================================================= */
+
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 dotenv.config();
 
-const app = express();
-const PORT = 3001;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.join(__dirname, 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
 
-/*
-  Flux de données Alpaca (dans .env, facultatif) :
-    ALPACA_FEED=iex              → gratuit, temps réel, une partie des échanges (défaut)
-    ALPACA_FEED=sip              → tous les échanges (temps réel si abonnement payant)
-    ALPACA_DELAY_MINUTES=20      → retard appliqué à l'historique
-                                   (défaut : 20 avec sip, 0 avec iex)
-*/
-const FEED = process.env.ALPACA_FEED === 'sip' ? 'sip' : 'iex';
+const app = express();
+const PORT = Number(process.env.PORT) || 3001;
+
+const MODE = ['delayed', 'iex', 'realtime'].includes(process.env.ALPACA_MODE)
+  ? process.env.ALPACA_MODE
+  : 'delayed';
+const FEED = MODE === 'iex' ? 'iex' : 'sip';
 const DELAY_MINUTES = Number(
-  process.env.ALPACA_DELAY_MINUTES ?? (FEED === 'sip' ? 20 : 0)
+  process.env.ALPACA_DELAY_MINUTES ?? (MODE === 'delayed' ? 16 : 0),
 );
 
-app.use(cors({
-  origin: 'http://localhost:5173',
-}));
+const POLL_OPEN_MS = MODE === 'delayed' ? 15_000 : 1_000;
+const POLL_CLOSED_MS = MODE === 'delayed' ? 60_000 : 10_000;
+const POLL_MAX_BACKOFF_MS = 30_000;
+const QUOTE_MAX_AGE_MS = 180_000; // le moteur ignore les cours plus vieux
 
-const intervals = {
+app.use(
+  cors({
+    origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').split(','),
+  }),
+);
+app.use(express.json({ limit: '300kb' }));
+
+/* ---------------------------------------------------------
+   INSTRUMENTS
+   --------------------------------------------------------- */
+
+const SYMBOLS = [
+  'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'AMD', 'NFLX',
+  'ORCL', 'CRM', 'ADBE', 'INTC', 'QCOM', 'CSCO', 'IBM', 'NOW', 'PLTR', 'PANW',
+  'CRWD', 'UBER', 'ABNB', 'BKNG', 'DIS', 'KO', 'PEP', 'MCD', 'WMT', 'COST',
+  'NKE', 'PG', 'SBUX', 'JPM', 'BAC', 'GS', 'MS', 'V', 'MA', 'AXP',
+  'BLK', 'SCHW', 'XOM', 'CVX', 'COP', 'SLB', 'LLY', 'JNJ', 'ABBV', 'MRK',
+  'PFE', 'UNH', 'AMGN', 'ISRG', 'CAT', 'DE', 'BA', 'GE', 'HON', 'UPS',
+  'RTX', 'LMT', 'F', 'GM', 'T', 'VZ', 'CMCSA', 'SPOT', 'SPY', 'QQQ',
+  'DIA', 'IWM', 'VTI', 'GLD', 'TLT', 'XLF', 'XLK', 'XLE', 'XLV', 'SMH',
+  'SOXX', 'ARKK', 'VNQ', 'USO', 'EEM', 'EFA',
+];
+const SYMBOL_SET = new Set(SYMBOLS);
+
+const INTERVALS = {
   '5min': { timeframe: '5Min', days: 60 },
   '15min': { timeframe: '15Min', days: 150 },
   '1h': { timeframe: '1Hour', days: 150 },
@@ -31,177 +85,219 @@ const intervals = {
   '1week': { timeframe: '1Week', years: 20 },
   '1month': { timeframe: '1Month', years: 20 },
 };
+const INTRADAY = ['5min', '15min', '1h'];
+
+/* ---------------------------------------------------------
+   OUTILS
+   --------------------------------------------------------- */
+
+const bad = (res, message, status = 400) => res.status(status).json({ error: message });
+
+const eurFmt = new Intl.NumberFormat('fr-FR', {
+  style: 'currency',
+  currency: 'EUR',
+  maximumFractionDigits: 2,
+});
+const usdFmt = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 2,
+});
+const numFmt = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 3 });
+
+const nyDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+const nyClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: 'numeric',
+  minute: 'numeric',
+  hour12: false,
+});
+
+function nyParts(date) {
+  const parts = nyClock.formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value;
+  let hour = Number(get('hour'));
+  if (hour === 24) hour = 0;
+  return { weekday: get('weekday'), minutes: hour * 60 + Number(get('minute')) };
+}
+
+/** Séance régulière : lun-ven 9h30-16h00 (New York). Jours fériés non gérés. */
+function getMarketStatus(now) {
+  const { weekday, minutes } = nyParts(new Date(now));
+
+  if (weekday === 'Sat' || weekday === 'Sun') {
+    return { open: false, label: 'Marché US fermé (week-end)' };
+  }
+  if (minutes < 570) return { open: false, label: 'Marché US : avant l’ouverture' };
+  if (minutes >= 960) return { open: false, label: 'Marché US fermé' };
+  return { open: true, label: 'Marché US ouvert' };
+}
+
+function isRegularSession(date) {
+  const { weekday, minutes } = nyParts(date);
+  return weekday !== 'Sat' && weekday !== 'Sun' && minutes >= 570 && minutes < 960;
+}
+
+let idSequence = 0;
+function newId() {
+  idSequence = (idSequence + 1) % 1000;
+  return Date.now() * 1000 + idSequence;
+}
+
+/* ---------------------------------------------------------
+   ALPACA : APPELS
+   --------------------------------------------------------- */
 
 function alpacaHeaders() {
   const apiKey = process.env.ALPACA_API_KEY;
   const secretKey = process.env.ALPACA_SECRET_KEY;
-
   if (!apiKey || !secretKey) return null;
+  return { 'APCA-API-KEY-ID': apiKey, 'APCA-API-SECRET-KEY': secretKey };
+}
 
-  return {
-    'APCA-API-KEY-ID': apiKey,
-    'APCA-API-SECRET-KEY': secretKey,
-  };
+async function alpacaGet(url) {
+  const headers = alpacaHeaders();
+
+  if (!headers) {
+    const error = new Error('Identifiants Alpaca absents du fichier .env.');
+    error.status = 500;
+    throw error;
+  }
+
+  const response = await fetch(url, { headers });
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const error = new Error(data.message || `Erreur Alpaca ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+
+  return data;
+}
+
+/** Bougies de plusieurs symboles en une requête (pagination incluse). */
+async function fetchBarsMulti(symbols, timeframe, start, end) {
+  const out = {};
+  let pageToken = null;
+  let pages = 0;
+
+  do {
+    const url = new URL('https://data.alpaca.markets/v2/stocks/bars');
+    url.searchParams.set('symbols', symbols.join(','));
+    url.searchParams.set('timeframe', timeframe);
+    url.searchParams.set('start', start.toISOString());
+    url.searchParams.set('end', end.toISOString());
+    url.searchParams.set('limit', '10000');
+    url.searchParams.set('sort', 'asc');
+    url.searchParams.set('feed', FEED);
+    url.searchParams.set('adjustment', 'raw');
+    if (pageToken) url.searchParams.set('page_token', pageToken);
+
+    const data = await alpacaGet(url);
+
+    for (const [symbol, list] of Object.entries(data.bars || {})) {
+      (out[symbol] ||= []).push(...list);
+    }
+
+    pageToken = data.next_page_token || null;
+    pages += 1;
+  } while (pageToken && pages < 5);
+
+  return out;
 }
 
 /* ---------------------------------------------------------
-   HISTORIQUE (bougies)
+   COURS : CACHE PARTAGÉ
+   Un seul poller pour tout le serveur. Les navigateurs lisent
+   ce cache : 1 ou 100 visiteurs consomment le même quota.
    --------------------------------------------------------- */
 
-app.get('/api/history', async (req, res) => {
-  try {
-    const symbol = String(req.query.symbol || 'AAPL').toUpperCase();
-    const interval = String(req.query.interval || '1month');
+const quoteCache = new Map(); // symbol -> { price, time, prevClose, open, high, low, volume, at }
+const quoteStatus = { ok: false, error: null, updatedAt: 0, polls: 0 };
 
-    if (!/^[A-Z0-9._-]{1,20}$/.test(symbol)) {
-      return res.status(400).json({
-        error: 'Symbole invalide.',
-      });
+function setQuote(symbol, built) {
+  const before = quoteCache.get(symbol);
+
+  quoteCache.set(symbol, {
+    price: built.price,
+    time: built.time ?? before?.time ?? null,
+    prevClose: built.prevClose ?? before?.prevClose ?? null,
+    open: built.open ?? before?.open,
+    high: built.high ?? before?.high,
+    low: built.low ?? before?.low,
+    volume: built.volume ?? before?.volume,
+    at: Date.now(),
+  });
+}
+
+/* ----- Mode « delayed » : barres SIP, fin de fenêtre = maintenant − retard ----- */
+
+async function pollDelayed() {
+  const end = new Date(Date.now() - DELAY_MINUTES * 60_000);
+  const dailyStart = new Date(end.getTime() - 10 * 86_400_000);
+  const minuteStart = new Date(end.getTime() - 30 * 60_000);
+
+  const [daily, minutes] = await Promise.all([
+    fetchBarsMulti(SYMBOLS, '1Day', dailyStart, end),
+    fetchBarsMulti(SYMBOLS, '1Min', minuteStart, end),
+  ]);
+
+  const endPastClose = !isRegularSession(end) && nyParts(end).minutes >= 960;
+
+  for (const symbol of SYMBOLS) {
+    const d = daily[symbol] ?? [];
+    const m = (minutes[symbol] ?? []).filter((bar) => isRegularSession(new Date(bar.t)));
+
+    const lastDaily = d[d.length - 1];
+    const lastMinute = m[m.length - 1];
+
+    if (!lastDaily && !lastMinute) continue;
+
+    const dailyDay = lastDaily ? lastDaily.t.slice(0, 10) : null;
+    const tradeDay = lastMinute ? nyDay.format(new Date(lastMinute.t)) : dailyDay;
+    const sameSession = dailyDay !== null && tradeDay === dailyDay;
+
+    // Après la clôture, le cours officiel est la clôture de la barre journalière.
+    let price = lastMinute?.c ?? lastDaily?.c;
+    if (sameSession && endPastClose && lastDaily) price = lastDaily.c;
+
+    const prevBar = sameSession ? d[d.length - 2] : lastDaily;
+    const prevClose = Number(prevBar?.c);
+
+    if (!Number.isFinite(Number(price)) || Number(price) <= 0) continue;
+
+    const built = {
+      price: Number(price),
+      time: lastMinute?.t ?? lastDaily?.t ?? null,
+      prevClose: Number.isFinite(prevClose) && prevClose > 0 ? prevClose : null,
+    };
+
+    if (sameSession && lastDaily) {
+      built.open = Number(lastDaily.o);
+      built.high = Number(lastDaily.h);
+      built.low = Number(lastDaily.l);
+      built.volume = Number(lastDaily.v);
     }
 
-    const settings = intervals[interval];
-
-    if (!settings) {
-      return res.status(400).json({
-        error: 'Intervalle invalide.',
-      });
-    }
-
-    const headers = alpacaHeaders();
-
-    if (!headers) {
-      return res.status(500).json({
-        error: 'Identifiants Alpaca absents du fichier .env.',
-      });
-    }
-
-    const end = new Date(Date.now() - DELAY_MINUTES * 60 * 1000);
-    const start = new Date(end);
-
-    if (settings.years) {
-      start.setUTCFullYear(
-        start.getUTCFullYear() - settings.years
-      );
-    }
-
-    if (settings.days) {
-      start.setUTCDate(
-        start.getUTCDate() - settings.days
-      );
-    }
-
-    const baseUrl = new URL(
-      `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars`
-    );
-
-    baseUrl.searchParams.set('timeframe', settings.timeframe);
-    baseUrl.searchParams.set('start', start.toISOString());
-    baseUrl.searchParams.set('end', end.toISOString());
-    baseUrl.searchParams.set('limit', '10000');
-    baseUrl.searchParams.set('sort', 'asc');
-    baseUrl.searchParams.set('feed', FEED);
-    baseUrl.searchParams.set('adjustment', 'all');
-
-    let allBars = [];
-    let pageToken = null;
-    let pageCount = 0;
-
-    do {
-      const url = new URL(baseUrl);
-
-      if (pageToken) {
-        url.searchParams.set('page_token', pageToken);
-      }
-
-      const response = await fetch(url, { headers });
-      const data = await response.json();
-
-      if (!response.ok) {
-        return res.status(502).json({
-          error: data.message || 'Erreur Alpaca.',
-        });
-      }
-
-      if (!Array.isArray(data.bars)) {
-        return res.status(502).json({
-          error: 'Réponse Alpaca invalide.',
-        });
-      }
-
-      allBars.push(...data.bars);
-
-      pageToken = data.next_page_token || null;
-      pageCount++;
-
-      if (pageCount >= 10 && pageToken) {
-        return res.status(502).json({
-          error: 'Limite de pages atteinte.',
-        });
-      }
-
-    } while (pageToken);
-
-    const candles = allBars.map((item) => ({
-      time: ['5min', '15min', '1h'].includes(interval)
-        ? Math.floor(new Date(item.t).getTime() / 1000)
-        : item.t.slice(0, 10),
-
-      open: Number(item.o),
-      high: Number(item.h),
-      low: Number(item.l),
-      close: Number(item.c),
-      volume: Number(item.v) || 0,
-    }));
-
-    res.json({
-      symbol,
-      interval,
-      candles,
-      count: candles.length,
-      pages: pageCount,
-      serverVersion: 'alpaca-live-1',
-      source: `Alpaca ${FEED.toUpperCase()}`,
-    });
-
-  } catch (error) {
-    console.error('Erreur serveur :', error);
-
-    res.status(500).json({
-      error: 'Erreur interne du serveur.',
-    });
+    setQuote(symbol, built);
   }
-});
+}
 
-/* ---------------------------------------------------------
-   DERNIERS PRIX (appelé chaque seconde par l'appli)
-   Un seul appel Alpaca pour tous les symboles demandés.
-   --------------------------------------------------------- */
+/* ----- Modes « iex » et « realtime » : instantanés, une requête ----- */
 
-const nyDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
-
-// SNAPSHOT-START
 function buildSnapshot(snap) {
   if (!snap) return null;
 
-  const price = Number(
-    snap.latestTrade?.p ?? snap.minuteBar?.c ?? snap.dailyBar?.c
-  );
-
+  const price = Number(snap.latestTrade?.p ?? snap.minuteBar?.c ?? snap.dailyBar?.c);
   if (!Number.isFinite(price) || price <= 0) return null;
 
-  const tradeDay = snap.latestTrade?.t
-    ? nyDay.format(new Date(snap.latestTrade.t))
-    : null;
-  const dailyDay = snap.dailyBar?.t
-    ? nyDay.format(new Date(snap.dailyBar.t))
-    : null;
-
-  // La barre journalière est celle de la séance du dernier échange ?
+  const tradeDay = snap.latestTrade?.t ? nyDay.format(new Date(snap.latestTrade.t)) : null;
+  const dailyDay = snap.dailyBar?.t ? nyDay.format(new Date(snap.dailyBar.t)) : null;
   const sameSession = tradeDay !== null && tradeDay === dailyDay;
 
-  const prevClose = Number(
-    sameSession ? snap.prevDailyBar?.c : snap.dailyBar?.c
-  );
+  const prevClose = Number(sameSession ? snap.prevDailyBar?.c : snap.dailyBar?.c);
 
   const out = {
     price,
@@ -218,88 +314,1187 @@ function buildSnapshot(snap) {
 
   return out;
 }
-// SNAPSHOT-END
 
-const snapshotCache = new Map();
+async function pollSnapshots() {
+  const url = new URL('https://data.alpaca.markets/v2/stocks/snapshots');
+  url.searchParams.set('symbols', SYMBOLS.join(','));
+  url.searchParams.set('feed', FEED);
 
-app.get('/api/snapshots', async (req, res) => {
+  const raw = await alpacaGet(url);
+  const data = raw.snapshots ?? raw;
+
+  for (const [symbol, snap] of Object.entries(data)) {
+    const built = buildSnapshot(snap);
+    if (built) setQuote(symbol, built);
+  }
+}
+
+let pollBackoff = 0;
+
+async function pollLoop() {
+  const started = Date.now();
+
   try {
-    const symbols = Array.from(
-      new Set(
-        String(req.query.symbols || '')
-          .split(',')
-          .map((item) => item.trim().toUpperCase())
-          .filter(Boolean)
-      )
-    ).sort();
+    if (MODE === 'delayed') await pollDelayed();
+    else await pollSnapshots();
 
-    if (
-      symbols.length === 0 ||
-      symbols.length > 120 ||
-      !symbols.every((item) => /^[A-Z0-9._-]{1,20}$/.test(item))
-    ) {
-      return res.status(400).json({ error: 'Liste de symboles invalide.' });
-    }
+    quoteStatus.ok = true;
+    quoteStatus.error = null;
+    quoteStatus.updatedAt = Date.now();
+    quoteStatus.polls += 1;
+    pollBackoff = 0;
 
-    const headers = alpacaHeaders();
-
-    if (!headers) {
-      return res.status(500).json({
-        error: 'Identifiants Alpaca absents du fichier .env.',
-      });
-    }
-
-    const key = symbols.join(',');
-    const cached = snapshotCache.get(key);
-
-    if (cached && Date.now() - cached.at < 700) {
-      res.set('Cache-Control', 'no-store');
-      return res.json(cached.body);
-    }
-
-    const url = new URL('https://data.alpaca.markets/v2/stocks/snapshots');
-    url.searchParams.set('symbols', key);
-    url.searchParams.set('feed', FEED);
-
-    const response = await fetch(url, { headers });
-    const raw = await response.json();
-
-    if (!response.ok) {
-      return res.status(response.status === 429 ? 429 : 502).json({
-        error: raw.message || 'Erreur Alpaca.',
-      });
-    }
-
-    const data = raw.snapshots ?? raw;
-    const snapshots = {};
-
-    for (const [symbol, snap] of Object.entries(data)) {
-      const built = buildSnapshot(snap);
-      if (built) snapshots[symbol] = built;
-    }
-
-    const body = { feed: FEED, snapshots };
-
-    snapshotCache.set(key, { at: Date.now(), body });
-
-    // Le cache ne doit pas grossir indéfiniment.
-    if (snapshotCache.size > 20) {
-      const oldest = snapshotCache.keys().next().value;
-      snapshotCache.delete(oldest);
-    }
-
-    res.set('Cache-Control', 'no-store');
-    res.json(body);
-
+    runEngine();
   } catch (error) {
-    console.error('Erreur snapshots :', error);
+    quoteStatus.ok = false;
+    quoteStatus.error = error.message;
+    pollBackoff = Math.min(pollBackoff === 0 ? 2000 : pollBackoff * 2, POLL_MAX_BACKOFF_MS);
+    console.warn('Cours indisponibles :', error.message);
+  }
 
-    res.status(500).json({
-      error: 'Erreur interne du serveur.',
-    });
+  const interval = getMarketStatus(Date.now()).open ? POLL_OPEN_MS : POLL_CLOSED_MS;
+  const wait = Math.max(pollBackoff, interval - (Date.now() - started), 250);
+
+  setTimeout(pollLoop, wait);
+}
+
+/* ---------------------------------------------------------
+   HISTORIQUE (bougies) : cache court + requêtes dédoublonnées
+   --------------------------------------------------------- */
+
+const HISTORY_TTL_MS = 15_000;
+const historyCache = new Map();
+const historyInflight = new Map();
+
+async function buildHistory(symbol, interval) {
+  const settings = INTERVALS[interval];
+
+  const end = new Date(Date.now() - DELAY_MINUTES * 60_000);
+  const start = new Date(end);
+
+  if (settings.years) start.setUTCFullYear(start.getUTCFullYear() - settings.years);
+  if (settings.days) start.setUTCDate(start.getUTCDate() - settings.days);
+
+  const baseUrl = new URL(
+    `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars`,
+  );
+  baseUrl.searchParams.set('timeframe', settings.timeframe);
+  baseUrl.searchParams.set('start', start.toISOString());
+  baseUrl.searchParams.set('end', end.toISOString());
+  baseUrl.searchParams.set('limit', '10000');
+  baseUrl.searchParams.set('sort', 'asc');
+  baseUrl.searchParams.set('feed', FEED);
+  // « split » : comme TradingView par défaut. « all » ajoutait les dividendes
+  // et décalait les anciens cours par rapport aux autres sites.
+  baseUrl.searchParams.set('adjustment', 'split');
+
+  const allBars = [];
+  let pageToken = null;
+  let pages = 0;
+
+  do {
+    const url = new URL(baseUrl);
+    if (pageToken) url.searchParams.set('page_token', pageToken);
+
+    const data = await alpacaGet(url);
+
+    if (!Array.isArray(data.bars)) {
+      const error = new Error('Réponse Alpaca invalide.');
+      error.status = 502;
+      throw error;
+    }
+
+    allBars.push(...data.bars);
+    pageToken = data.next_page_token || null;
+    pages += 1;
+
+    if (pages >= 10 && pageToken) {
+      const error = new Error('Limite de pages atteinte.');
+      error.status = 502;
+      throw error;
+    }
+  } while (pageToken);
+
+  const candles = allBars.map((item) => ({
+    time: INTRADAY.includes(interval)
+      ? Math.floor(new Date(item.t).getTime() / 1000)
+      : item.t.slice(0, 10),
+    open: Number(item.o),
+    high: Number(item.h),
+    low: Number(item.l),
+    close: Number(item.c),
+    volume: Number(item.v) || 0,
+  }));
+
+  return {
+    symbol,
+    interval,
+    candles,
+    count: candles.length,
+    pages,
+    serverVersion: 'station-2',
+    source: `Alpaca ${FEED.toUpperCase()}${DELAY_MINUTES ? ` (retard ${DELAY_MINUTES} min)` : ''}`,
+  };
+}
+
+async function loadHistory(symbol, interval) {
+  const key = `${symbol}|${interval}`;
+  const cached = historyCache.get(key);
+
+  if (cached && Date.now() - cached.at < HISTORY_TTL_MS) return cached.body;
+  if (historyInflight.has(key)) return historyInflight.get(key);
+
+  const promise = buildHistory(symbol, interval)
+    .then((body) => {
+      historyCache.set(key, { at: Date.now(), body });
+
+      if (historyCache.size > 300) {
+        historyCache.delete(historyCache.keys().next().value);
+      }
+
+      return body;
+    })
+    .finally(() => historyInflight.delete(key));
+
+  historyInflight.set(key, promise);
+  return promise;
+}
+
+app.get('/api/history', async (req, res) => {
+  try {
+    const symbol = String(req.query.symbol || 'AAPL').toUpperCase();
+    const interval = String(req.query.interval || '1month');
+
+    if (!/^[A-Z0-9._-]{1,20}$/.test(symbol)) return bad(res, 'Symbole invalide.');
+    if (!INTERVALS[interval]) return bad(res, 'Intervalle invalide.');
+
+    res.json(await loadHistory(symbol, interval));
+  } catch (error) {
+    console.error('Erreur historique :', error.message);
+    bad(res, error.message || 'Erreur interne du serveur.', error.status === 429 ? 429 : 502);
   }
 });
 
+/* ---------------------------------------------------------
+   COURS POUR LE NAVIGATEUR : lecture du cache, aucun appel Alpaca
+   --------------------------------------------------------- */
+
+app.get('/api/snapshots', (req, res) => {
+  const symbols = Array.from(
+    new Set(
+      String(req.query.symbols || '')
+        .split(',')
+        .map((item) => item.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  );
+
+  if (
+    symbols.length === 0 ||
+    symbols.length > 120 ||
+    !symbols.every((item) => /^[A-Z0-9._-]{1,20}$/.test(item))
+  ) {
+    return bad(res, 'Liste de symboles invalide.');
+  }
+
+  if (quoteCache.size === 0) {
+    return bad(res, quoteStatus.error || 'Cours en cours de chargement…', 503);
+  }
+
+  const snapshots = {};
+
+  for (const symbol of symbols) {
+    const q = quoteCache.get(symbol);
+    if (!q) continue;
+
+    snapshots[symbol] = {
+      price: q.price,
+      time: q.time,
+      prevClose: q.prevClose,
+      open: q.open,
+      high: q.high,
+      low: q.low,
+      volume: q.volume,
+    };
+  }
+
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    feed: FEED,
+    mode: MODE,
+    delayMinutes: DELAY_MINUTES,
+    updatedAt: quoteStatus.updatedAt,
+    snapshots,
+  });
+});
+
+app.get('/api/status', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    mode: MODE,
+    feed: FEED,
+    delayMinutes: DELAY_MINUTES,
+    market: getMarketStatus(Date.now()),
+    quotes: quoteCache.size,
+    quotesOk: quoteStatus.ok,
+    quotesError: quoteStatus.error,
+    updatedAt: quoteStatus.updatedAt,
+    accounts: accounts.size,
+  });
+});
+
+/* =========================================================
+   MOTEUR DU PORTEFEUILLE (même logique que l'ancien App.tsx)
+   ========================================================= */
+
+const STARTING_CASH = 100000;
+const DEFAULT_USD_EUR = 0.92;
+const LEVERAGES = [1, 2, 5, 10, 20, 50, 100, 200, 300, 500];
+const ORDER_TYPES = ['MARCHÉ', 'LIMITE', 'STOP', 'STOP-LIMITE'];
+
+const SPREAD_RATE = 0.0004;
+const HALF_SPREAD = SPREAD_RATE / 2;
+const FEE_RATE = 0.0005;
+const MIN_FEE_EUR = 1;
+const FINANCING_RATE = 0.06;
+const FINANCING_STEP_MS = 60_000;
+const YEAR_MS = 365 * 24 * 3600 * 1000;
+const LIQ_RATIO = 0.2;
+
+const MAX_TRADES = 500;
+const MAX_ORDERS = 400;
+const MAX_EQUITY_POINTS = 3000;
+const MAX_NOTICES = 100;
+const MAX_ACCOUNTS = 500;
+const EPS = 1e-9;
+
+const askOf = (price) => price * (1 + HALF_SPREAD);
+const bidOf = (price) => price * (1 - HALF_SPREAD);
+const feeFor = (notionalEUR) => Math.max(MIN_FEE_EUR, notionalEUR * FEE_RATE);
+
+const positionPnL = (position, fx) =>
+  (position.lastPriceUSD * fx - position.averagePriceEUR) * position.quantity;
+
+function totalEquityOf(portfolio, fx) {
+  let margin = 0;
+  let pnl = 0;
+
+  for (const position of portfolio.positions) {
+    margin += position.marginEUR;
+    pnl += positionPnL(position, fx);
+  }
+
+  return portfolio.cashEUR + margin + pnl;
+}
+
+function emptyPortfolio() {
+  return {
+    cashEUR: STARTING_CASH,
+    realizedPnL: 0,
+    feesPaidEUR: 0,
+    positions: [],
+    orders: [],
+    trades: [],
+  };
+}
+
+/**
+ * Exécute un ordre au prix donné : ouverture, renforcement, réduction,
+ * clôture et retournement (long ↔ short). Frais prélevés sur les liquidités.
+ */
+function applyFill(portfolio, orderId, fillUSD, fx, now, reason) {
+  const order = portfolio.orders.find((item) => item.id === orderId);
+
+  if (!order) return { portfolio, ok: false, message: 'Ordre introuvable.' };
+
+  const patchOrder = (patch) =>
+    portfolio.orders.map((item) => (item.id === orderId ? { ...item, ...patch } : item));
+
+  const reject = (message) => ({
+    portfolio: { ...portfolio, orders: patchOrder({ status: 'REJETÉ', note: message }) },
+    ok: false,
+    message: `Ordre rejeté : ${message}`,
+  });
+
+  if (!(fillUSD > 0) || !(fx > 0)) return reject('prix ou taux de conversion invalide.');
+
+  const quantity = order.quantity;
+  const direction = order.side === 'ACHAT' ? 1 : -1;
+  const existing = portfolio.positions.find((item) => item.symbol === order.symbol);
+
+  const closesExisting = !!existing && Math.sign(existing.quantity) !== direction;
+  const closingQty = closesExisting ? Math.min(quantity, Math.abs(existing.quantity)) : 0;
+  const openingQty = quantity - closingQty;
+
+  const fillEUR = fillUSD * fx;
+  const fee = feeFor(quantity * fillEUR);
+
+  let cash = portfolio.cashEUR - fee;
+  let realized = portfolio.realizedPnL;
+  let trades = portfolio.trades;
+  let current = existing ?? null;
+
+  if (existing && closingQty > 0) {
+    const absQty = Math.abs(existing.quantity);
+    const fraction = closingQty / absQty;
+    const releasedMargin = existing.marginEUR * fraction;
+    const pnl =
+      (fillEUR - existing.averagePriceEUR) * closingQty * Math.sign(existing.quantity);
+
+    cash += releasedMargin + pnl;
+    realized += pnl;
+
+    trades = [
+      {
+        id: newId(),
+        symbol: existing.symbol,
+        name: existing.name,
+        direction: existing.quantity > 0 ? 'LONG' : 'SHORT',
+        quantity: closingQty,
+        entryUSD: existing.averagePriceUSD,
+        exitUSD: fillUSD,
+        pnlEUR: pnl,
+        feesEUR: fee * (closingQty / quantity),
+        openedAt: existing.openedAt,
+        closedAt: now,
+        reason: reason ?? order.type,
+      },
+      ...trades,
+    ].slice(0, MAX_TRADES);
+
+    const left = absQty - closingQty;
+
+    current =
+      left > EPS
+        ? {
+            ...existing,
+            quantity: Math.sign(existing.quantity) * left,
+            marginEUR: existing.marginEUR - releasedMargin,
+            lastPriceUSD: fillUSD,
+          }
+        : null;
+  }
+
+  if (openingQty > EPS) {
+    const requiredMargin = (openingQty * fillEUR) / order.leverage;
+
+    if (requiredMargin > cash) return reject('liquidités insuffisantes (marge + frais).');
+
+    cash -= requiredMargin;
+
+    if (current && Math.sign(current.quantity) === direction) {
+      const oldQty = Math.abs(current.quantity);
+      const newQty = oldQty + openingQty;
+
+      current = {
+        ...current,
+        quantity: direction * newQty,
+        averagePriceUSD: (current.averagePriceUSD * oldQty + fillUSD * openingQty) / newQty,
+        averagePriceEUR: (current.averagePriceEUR * oldQty + fillEUR * openingQty) / newQty,
+        lastPriceUSD: fillUSD,
+        marginEUR: current.marginEUR + requiredMargin,
+        leverage: (current.leverage * oldQty + order.leverage * openingQty) / newQty,
+        stopLoss: order.stopLoss ?? current.stopLoss,
+        takeProfit: order.takeProfit ?? current.takeProfit,
+        trailingPct: order.trailingPct ?? current.trailingPct,
+        extremePrice: current.extremePrice ?? fillUSD,
+      };
+    } else {
+      current = {
+        symbol: order.symbol,
+        name: order.name,
+        quantity: direction * openingQty,
+        averagePriceUSD: fillUSD,
+        averagePriceEUR: fillEUR,
+        lastPriceUSD: fillUSD,
+        marginEUR: requiredMargin,
+        leverage: order.leverage,
+        openedAt: now,
+        financedAt: now,
+        stopLoss: order.stopLoss,
+        takeProfit: order.takeProfit,
+        trailingPct: order.trailingPct,
+        extremePrice: order.trailingPct ? fillUSD : undefined,
+      };
+    }
+  }
+
+  const positions = portfolio.positions.filter((item) => item.symbol !== order.symbol);
+  if (current) positions.push(current);
+
+  const verb = direction === 1 ? 'Achat' : 'Vente';
+
+  return {
+    portfolio: {
+      ...portfolio,
+      cashEUR: cash,
+      realizedPnL: realized,
+      feesPaidEUR: portfolio.feesPaidEUR + fee,
+      positions,
+      trades,
+      orders: patchOrder({
+        status: 'EXÉCUTÉ',
+        executionPrice: fillUSD,
+        feeEUR: fee,
+        ...(reason ? { note: reason } : {}),
+      }),
+    },
+    ok: true,
+    message: `${verb} de ${numFmt.format(quantity)} ${order.symbol} exécuté à ${usdFmt.format(fillUSD)} (frais ${eurFmt.format(fee)}).`,
+  };
+}
+
+/** Clôture complète d'une position au prix de marché (écart achat/vente appliqué). */
+function closePosition(portfolio, position, midPrice, fx, now, reason) {
+  const closingLong = position.quantity > 0;
+
+  const order = {
+    id: newId(),
+    symbol: position.symbol,
+    name: position.name,
+    side: closingLong ? 'VENTE' : 'ACHAT',
+    type: 'MARCHÉ',
+    quantity: Math.abs(position.quantity),
+    leverage: position.leverage,
+    stopTriggered: false,
+    status: 'EN ATTENTE',
+    note: reason,
+    createdAt: new Date(now).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }),
+  };
+
+  const withOrder = {
+    ...portfolio,
+    orders: [order, ...portfolio.orders].slice(0, MAX_ORDERS),
+  };
+
+  const fill = closingLong ? bidOf(midPrice) : askOf(midPrice);
+
+  return applyFill(withOrder, order.id, fill, fx, now, reason);
+}
+
+/**
+ * Appelé à chaque nouveau cours :
+ *  1. réévalue les positions et prélève le coût de financement ;
+ *  2. exécute les ordres en attente dont la condition est remplie ;
+ *  3. met à jour les stops suiveurs, puis déclenche stop-loss,
+ *     take-profit et liquidations.
+ */
+function processPortfolio(input, quotes, fx, canTrade, now) {
+  let portfolio = input;
+  const notices = [];
+
+  // 1. Valorisation et financement
+  let cash = portfolio.cashEUR;
+  let fees = portfolio.feesPaidEUR;
+  let touched = false;
+
+  const marked = portfolio.positions.map((position) => {
+    let next = position;
+    const quote = quotes[position.symbol];
+
+    if (quote && quote.last !== position.lastPriceUSD) {
+      next = { ...next, lastPriceUSD: quote.last };
+    }
+
+    const elapsed = now - position.financedAt;
+
+    if (elapsed >= FINANCING_STEP_MS) {
+      const borrowed =
+        Math.abs(next.quantity) * next.lastPriceUSD * fx * (1 - 1 / next.leverage);
+      const cost = borrowed * FINANCING_RATE * (elapsed / YEAR_MS);
+
+      next = { ...next, financedAt: now };
+
+      if (cost > 0) {
+        cash -= cost;
+        fees += cost;
+      }
+    }
+
+    if (next !== position) touched = true;
+    return next;
+  });
+
+  if (touched) {
+    portfolio = { ...portfolio, cashEUR: cash, feesPaidEUR: fees, positions: marked };
+  }
+
+  if (!canTrade) return { portfolio, notices };
+
+  // 2. Ordres en attente
+  const pending = portfolio.orders
+    .filter((order) => order.status === 'EN ATTENTE')
+    .sort((a, b) => a.id - b.id);
+
+  for (const original of pending) {
+    const quote = quotes[original.symbol];
+    if (!quote) continue;
+
+    const order = portfolio.orders.find((item) => item.id === original.id);
+    if (!order || order.status !== 'EN ATTENTE') continue;
+
+    const mid = quote.last;
+    const buying = order.side === 'ACHAT';
+    const executable = buying ? askOf(mid) : bidOf(mid);
+
+    const limitOk = () =>
+      buying
+        ? executable <= (order.limitPrice ?? 0)
+        : executable >= (order.limitPrice ?? Infinity);
+
+    const stopHit = () =>
+      buying ? mid >= (order.triggerPrice ?? Infinity) : mid <= (order.triggerPrice ?? 0);
+
+    let ready = false;
+
+    if (order.type === 'MARCHÉ') ready = true;
+    else if (order.type === 'LIMITE') ready = limitOk();
+    else if (order.type === 'STOP') ready = stopHit();
+    else if (order.type === 'STOP-LIMITE') {
+      const triggered = order.stopTriggered || stopHit();
+
+      if (triggered && !order.stopTriggered) {
+        portfolio = {
+          ...portfolio,
+          orders: portfolio.orders.map((item) =>
+            item.id === order.id ? { ...item, stopTriggered: true } : item,
+          ),
+        };
+        notices.push({
+          kind: 'info',
+          text: `${order.symbol} : stop touché, l’ordre limite est maintenant actif.`,
+        });
+      }
+
+      ready = triggered && limitOk();
+    }
+
+    if (!ready) continue;
+
+    const result = applyFill(portfolio, order.id, executable, fx, now);
+
+    portfolio = result.portfolio;
+    notices.push({ kind: result.ok ? 'success' : 'error', text: result.message });
+  }
+
+  // 3. Stops suiveurs, stop-loss, take-profit, liquidation
+  for (const snapshot of [...portfolio.positions]) {
+    let position = portfolio.positions.find((item) => item.symbol === snapshot.symbol);
+    const quote = quotes[snapshot.symbol];
+
+    if (!position || !quote) continue;
+
+    const mid = quote.last;
+    const long = position.quantity > 0;
+
+    // Stop suiveur : suit le plus haut (long) ou le plus bas (short) atteint,
+    // et ne recule jamais.
+    if (position.trailingPct > 0) {
+      const previous = position.extremePrice ?? position.averagePriceUSD;
+      const extreme = long ? Math.max(previous, mid) : Math.min(previous, mid);
+      const trail = long
+        ? extreme * (1 - position.trailingPct / 100)
+        : extreme * (1 + position.trailingPct / 100);
+
+      const stop =
+        position.stopLoss === undefined
+          ? trail
+          : long
+            ? Math.max(position.stopLoss, trail)
+            : Math.min(position.stopLoss, trail);
+
+      if (extreme !== position.extremePrice || stop !== position.stopLoss) {
+        const updated = { ...position, extremePrice: extreme, stopLoss: stop };
+
+        portfolio = {
+          ...portfolio,
+          positions: portfolio.positions.map((item) =>
+            item.symbol === updated.symbol ? updated : item,
+          ),
+        };
+        position = updated;
+      }
+    }
+
+    let reason = null;
+
+    if (
+      position.stopLoss !== undefined &&
+      (long ? mid <= position.stopLoss : mid >= position.stopLoss)
+    ) {
+      reason = position.trailingPct > 0 ? 'Stop suiveur déclenché' : 'Stop-loss déclenché';
+    } else if (
+      position.takeProfit !== undefined &&
+      (long ? mid >= position.takeProfit : mid <= position.takeProfit)
+    ) {
+      reason = 'Take-profit atteint';
+    } else {
+      const pnl = positionPnL({ ...position, lastPriceUSD: mid }, fx);
+
+      if (position.marginEUR + pnl <= position.marginEUR * LIQ_RATIO) {
+        reason = 'Liquidation : marge insuffisante';
+      }
+    }
+
+    if (!reason) continue;
+
+    const result = closePosition(portfolio, position, mid, fx, now, reason);
+
+    portfolio = result.portfolio;
+    notices.push({
+      kind: reason.startsWith('Take') ? 'success' : 'error',
+      text: `${position.symbol} · ${reason}. ${result.message}`,
+    });
+  }
+
+  return { portfolio, notices };
+}
+
+/* =========================================================
+   COMPTES
+   ========================================================= */
+
+const accounts = new Map(); // pseudo -> compte
+const dirty = new Set();
+
+function normalizePseudo(value) {
+  if (typeof value !== 'string') return null;
+  const pseudo = value.trim().toLowerCase();
+  return /^[a-z0-9_.-]{2,24}$/.test(pseudo) ? pseudo : null;
+}
+
+function hashPin(pin, salt) {
+  return crypto.scryptSync(pin, salt, 32).toString('hex');
+}
+
+function checkPin(account, pin) {
+  if (!account.pin) return true;
+  if (typeof pin !== 'string' || pin === '') return false;
+
+  const expected = Buffer.from(account.pin.hash, 'hex');
+  const given = Buffer.from(hashPin(pin.trim(), account.pin.salt), 'hex');
+
+  return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+}
+
+function freshAccount(pseudo, pin) {
+  const account = {
+    pseudo,
+    createdAt: Date.now(),
+    portfolio: emptyPortfolio(),
+    favorites: ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'QQQ'],
+    levels: {},
+    usdEur: String(DEFAULT_USD_EUR),
+    settings: { afterHours: false },
+    equity: [],
+    notices: [],
+  };
+
+  if (pin) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    account.pin = { salt, hash: hashPin(pin, salt) };
+  }
+
+  return account;
+}
+
+function saveAccount(account) {
+  const file = path.join(DATA_DIR, `${account.pseudo}.json`);
+  const tmp = `${file}.tmp`;
+
+  fs.writeFileSync(tmp, JSON.stringify(account));
+  fs.renameSync(tmp, file);
+}
+
+function flushDirty() {
+  for (const pseudo of dirty) {
+    const account = accounts.get(pseudo);
+
+    try {
+      if (account) saveAccount(account);
+    } catch (error) {
+      console.error(`Sauvegarde impossible pour ${pseudo} :`, error.message);
+      continue;
+    }
+
+    dirty.delete(pseudo);
+  }
+}
+
+function loadAccounts() {
+  for (const file of fs.readdirSync(DATA_DIR)) {
+    if (!file.endsWith('.json')) continue;
+
+    try {
+      const account = JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8'));
+      const pseudo = normalizePseudo(account.pseudo);
+
+      if (!pseudo || !account.portfolio) continue;
+
+      accounts.set(pseudo, {
+        ...freshAccount(pseudo),
+        ...account,
+        pseudo,
+        equity: Array.isArray(account.equity) ? account.equity : [],
+        notices: Array.isArray(account.notices) ? account.notices : [],
+        settings: { afterHours: Boolean(account.settings?.afterHours) },
+      });
+    } catch (error) {
+      console.warn(`Compte illisible (${file}) :`, error.message);
+    }
+  }
+}
+
+function publicState(account) {
+  return {
+    pseudo: account.pseudo,
+    createdAt: account.createdAt,
+    pinProtected: Boolean(account.pin),
+    portfolio: account.portfolio,
+    favorites: account.favorites,
+    levels: account.levels,
+    usdEur: account.usdEur,
+    settings: account.settings,
+    equity: account.equity,
+    notices: account.notices,
+    serverTime: Date.now(),
+    market: getMarketStatus(Date.now()),
+    mode: MODE,
+    delayMinutes: DELAY_MINUTES,
+  };
+}
+
+function engineQuotes() {
+  const now = Date.now();
+  const out = {};
+
+  for (const [symbol, quote] of quoteCache) {
+    if (now - quote.at < QUOTE_MAX_AGE_MS) out[symbol] = { last: quote.price };
+  }
+
+  return out;
+}
+
+function addNotices(account, list, now) {
+  if (!list.length) return;
+
+  const entries = list.map((item) => ({ id: newId(), t: now, kind: item.kind, text: item.text }));
+  account.notices = [...account.notices, ...entries].slice(-MAX_NOTICES);
+}
+
+/** Fait tourner le moteur pour un compte et enregistre les évènements. */
+function processAccount(account, now = Date.now()) {
+  const fx = Number(account.usdEur);
+  if (!(fx > 0)) return [];
+
+  const before = account.portfolio;
+  const canTrade = getMarketStatus(now).open || account.settings.afterHours;
+  const result = processPortfolio(before, engineQuotes(), fx, canTrade, now);
+
+  let changed = result.portfolio !== before;
+  account.portfolio = result.portfolio;
+
+  if (result.notices.length) {
+    addNotices(account, result.notices, now);
+    changed = true;
+  }
+
+  const last = account.equity[account.equity.length - 1];
+
+  if (!last || now - last.t >= 60_000) {
+    account.equity.push({ t: now, v: totalEquityOf(account.portfolio, fx) });
+
+    if (account.equity.length > MAX_EQUITY_POINTS) {
+      const half = Math.floor(account.equity.length / 2);
+      account.equity = [
+        ...account.equity.slice(0, half).filter((_, index) => index % 2 === 0),
+        ...account.equity.slice(half),
+      ];
+    }
+
+    changed = true;
+  }
+
+  if (changed) dirty.add(account.pseudo);
+
+  return result.notices;
+}
+
+function runEngine() {
+  const now = Date.now();
+
+  for (const account of accounts.values()) {
+    try {
+      processAccount(account, now);
+    } catch (error) {
+      console.error(`Moteur : erreur sur le compte ${account.pseudo} :`, error);
+    }
+  }
+}
+
+/* ---------------------------------------------------------
+   ROUTES : COMPTES
+   --------------------------------------------------------- */
+
+function auth(req, res, next) {
+  const pseudo = normalizePseudo(req.get('X-Pseudo'));
+  const account = pseudo ? accounts.get(pseudo) : null;
+
+  if (!account) return bad(res, 'Compte inconnu : reconnecte-toi.', 401);
+  if (!checkPin(account, req.get('X-Pin'))) return bad(res, 'Code PIN incorrect.', 401);
+
+  req.account = account;
+  next();
+}
+
+app.post('/api/login', (req, res) => {
+  const pseudo = normalizePseudo(req.body?.pseudo);
+
+  if (!pseudo) {
+    return bad(res, 'Pseudo invalide : 2 à 24 caractères (lettres, chiffres, _ . -).');
+  }
+
+  const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+  let account = accounts.get(pseudo);
+  let created = false;
+
+  if (!account) {
+    if (accounts.size >= MAX_ACCOUNTS) return bad(res, 'Nombre maximal de comptes atteint.', 403);
+    if (pin && !/^\d{4,12}$/.test(pin)) return bad(res, 'Le PIN doit contenir 4 à 12 chiffres.');
+
+    account = freshAccount(pseudo, pin);
+    accounts.set(pseudo, account);
+    dirty.add(pseudo);
+    created = true;
+  } else if (!checkPin(account, pin)) {
+    return res.status(401).json({
+      error: account.pin && !pin ? 'Ce compte est protégé par un PIN.' : 'Code PIN incorrect.',
+      pinRequired: true,
+    });
+  }
+
+  processAccount(account);
+  res.json({ created, state: publicState(account) });
+});
+
+app.get('/api/state', auth, (req, res) => {
+  processAccount(req.account);
+  res.set('Cache-Control', 'no-store');
+  res.json(publicState(req.account));
+});
+
+app.put('/api/prefs', auth, (req, res) => {
+  const account = req.account;
+  const body = req.body ?? {};
+
+  if (Array.isArray(body.favorites)) {
+    account.favorites = body.favorites.filter((s) => SYMBOL_SET.has(s));
+  }
+
+  if (body.levels && typeof body.levels === 'object') {
+    const clean = {};
+
+    for (const [symbol, list] of Object.entries(body.levels)) {
+      if (!SYMBOL_SET.has(symbol) || !Array.isArray(list)) continue;
+
+      clean[symbol] = list
+        .filter(
+          (level) =>
+            level &&
+            typeof level.id === 'number' &&
+            (level.type === 'SUPPORT' || level.type === 'RÉSISTANCE') &&
+            Number(level.price) > 0,
+        )
+        .slice(0, 30)
+        .map((level) => ({ id: level.id, type: level.type, price: Number(level.price) }));
+    }
+
+    account.levels = clean;
+  }
+
+  if (body.usdEur !== undefined) {
+    const fx = Number(body.usdEur);
+    if (fx > 0 && fx < 100) account.usdEur = String(body.usdEur);
+  }
+
+  if (body.settings && typeof body.settings === 'object') {
+    account.settings = { afterHours: Boolean(body.settings.afterHours) };
+  }
+
+  dirty.add(account.pseudo);
+  res.json({ ok: true });
+});
+
+app.post('/api/reset', auth, (req, res) => {
+  const account = req.account;
+
+  account.portfolio = emptyPortfolio();
+  account.equity = [];
+  account.notices = [];
+  dirty.add(account.pseudo);
+
+  res.json({ state: publicState(account) });
+});
+
+app.post('/api/notices/clear', auth, (req, res) => {
+  req.account.notices = [];
+  dirty.add(req.account.pseudo);
+  res.json({ ok: true });
+});
+
+/* ---------------------------------------------------------
+   ROUTES : ORDRES ET POSITIONS
+   --------------------------------------------------------- */
+
+const optionalNumber = (value) =>
+  value === undefined || value === null || value === '' ? undefined : Number(value);
+
+app.post('/api/order', auth, (req, res) => {
+  const account = req.account;
+  const body = req.body ?? {};
+
+  const symbol = String(body.symbol || '').toUpperCase();
+  if (!SYMBOL_SET.has(symbol)) return bad(res, 'Instrument inconnu.');
+
+  const side = body.side;
+  if (side !== 'ACHAT' && side !== 'VENTE') return bad(res, 'Sens invalide.');
+
+  const type = body.type;
+  if (!ORDER_TYPES.includes(type)) return bad(res, 'Type d’ordre invalide.');
+
+  const quantity = Number(body.quantity);
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    return bad(res, 'La quantité doit être supérieure à zéro.');
+  }
+
+  const leverage = Number(body.leverage);
+  if (!LEVERAGES.includes(leverage)) return bad(res, 'Levier invalide.');
+
+  const quote = quoteCache.get(symbol);
+  if (!quote) return bad(res, 'Aucun cours disponible pour cet instrument.', 503);
+
+  const price = quote.price;
+  const limit = optionalNumber(body.limitPrice);
+  const trigger = optionalNumber(body.triggerPrice);
+  const stopLoss = optionalNumber(body.stopLoss);
+  const takeProfit = optionalNumber(body.takeProfit);
+  const trailingPct = optionalNumber(body.trailingPct);
+
+  const needsLimit = type === 'LIMITE' || type === 'STOP-LIMITE';
+  const needsStop = type === 'STOP' || type === 'STOP-LIMITE';
+
+  if (needsLimit && !(limit > 0)) return bad(res, 'Renseigne un prix limite valide.');
+
+  if (needsStop) {
+    if (!(trigger > 0)) return bad(res, 'Renseigne un prix de déclenchement valide.');
+    if (side === 'ACHAT' && trigger <= price) {
+      return bad(res, 'Un stop d’achat doit être au-dessus du cours actuel.');
+    }
+    if (side === 'VENTE' && trigger >= price) {
+      return bad(res, 'Un stop de vente doit être en dessous du cours actuel.');
+    }
+  }
+
+  if (
+    (stopLoss !== undefined && !(stopLoss > 0)) ||
+    (takeProfit !== undefined && !(takeProfit > 0))
+  ) {
+    return bad(res, 'Stop-loss ou take-profit invalide.');
+  }
+
+  if (trailingPct !== undefined && !(trailingPct >= 0.1 && trailingPct <= 50)) {
+    return bad(res, 'Le stop suiveur doit être compris entre 0,1 % et 50 %.');
+  }
+
+  let reference = price;
+  if (type === 'MARCHÉ') reference = side === 'ACHAT' ? askOf(price) : bidOf(price);
+  else if (type === 'STOP') reference = trigger;
+  else reference = limit;
+
+  if (side === 'ACHAT') {
+    if (stopLoss !== undefined && stopLoss >= reference) {
+      return bad(res, 'Pour un achat, le stop-loss doit être sous le prix d’entrée.');
+    }
+    if (takeProfit !== undefined && takeProfit <= reference) {
+      return bad(res, 'Pour un achat, le take-profit doit être au-dessus du prix d’entrée.');
+    }
+  } else {
+    if (stopLoss !== undefined && stopLoss <= reference) {
+      return bad(res, 'Pour une vente à découvert, le stop-loss doit être au-dessus du prix d’entrée.');
+    }
+    if (takeProfit !== undefined && takeProfit >= reference) {
+      return bad(res, 'Pour une vente à découvert, le take-profit doit être sous le prix d’entrée.');
+    }
+  }
+
+  const now = Date.now();
+
+  const order = {
+    id: newId(),
+    symbol,
+    name: String(body.name || symbol).slice(0, 60),
+    side,
+    type,
+    quantity,
+    leverage,
+    triggerPrice: needsStop ? trigger : undefined,
+    limitPrice: needsLimit ? limit : undefined,
+    stopLoss,
+    takeProfit,
+    trailingPct,
+    stopTriggered: false,
+    status: 'EN ATTENTE',
+    createdAt: new Date(now).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }),
+  };
+
+  account.portfolio = {
+    ...account.portfolio,
+    orders: [order, ...account.portfolio.orders].slice(0, MAX_ORDERS),
+  };
+
+  const notices = processAccount(account, now);
+  dirty.add(account.pseudo);
+
+  const stillPending = account.portfolio.orders.some(
+    (item) => item.id === order.id && item.status === 'EN ATTENTE',
+  );
+
+  res.json({ state: publicState(account), notices, pending: stillPending });
+});
+
+app.post('/api/order/:id/cancel', auth, (req, res) => {
+  const account = req.account;
+  const id = Number(req.params.id);
+
+  account.portfolio = {
+    ...account.portfolio,
+    orders: account.portfolio.orders.map((order) =>
+      order.id === id && order.status === 'EN ATTENTE' ? { ...order, status: 'ANNULÉ' } : order,
+    ),
+  };
+
+  dirty.add(account.pseudo);
+  res.json({ state: publicState(account) });
+});
+
+app.post('/api/position/:symbol/close', auth, (req, res) => {
+  const account = req.account;
+  const symbol = String(req.params.symbol).toUpperCase();
+  const position = account.portfolio.positions.find((item) => item.symbol === symbol);
+
+  if (!position) return bad(res, 'Position introuvable.', 404);
+
+  const now = Date.now();
+
+  if (!(getMarketStatus(now).open || account.settings.afterHours)) {
+    return bad(res, 'Marché fermé : la clôture n’est possible qu’en séance.');
+  }
+
+  const fx = Number(account.usdEur);
+  if (!(fx > 0)) return bad(res, 'Taux USD/EUR invalide.');
+
+  const price = quoteCache.get(symbol)?.price ?? position.lastPriceUSD;
+  const result = closePosition(account.portfolio, position, price, fx, now, 'Clôture manuelle');
+
+  account.portfolio = result.portfolio;
+  addNotices(account, [{ kind: result.ok ? 'success' : 'error', text: result.message }], now);
+  dirty.add(account.pseudo);
+
+  res.json({ state: publicState(account), message: result.message, ok: result.ok });
+});
+
+app.post('/api/position/:symbol/levels', auth, (req, res) => {
+  const account = req.account;
+  const symbol = String(req.params.symbol).toUpperCase();
+  const position = account.portfolio.positions.find((item) => item.symbol === symbol);
+
+  if (!position) return bad(res, 'Position introuvable.', 404);
+
+  const body = req.body ?? {};
+  const price = position.lastPriceUSD;
+  const long = position.quantity > 0;
+  const patch = {};
+
+  for (const field of ['stopLoss', 'takeProfit']) {
+    if (!(field in body)) continue;
+
+    if (body[field] === null) {
+      patch[field] = undefined;
+      continue;
+    }
+
+    const value = Number(body[field]);
+    if (!(value > 0)) return bad(res, `${field} invalide.`);
+
+    const wrongSide =
+      field === 'stopLoss'
+        ? long
+          ? value >= price
+          : value <= price
+        : long
+          ? value <= price
+          : value >= price;
+
+    if (wrongSide) {
+      return bad(
+        res,
+        field === 'stopLoss'
+          ? `Le stop-loss doit être ${long ? 'sous' : 'au-dessus du'} cours actuel.`
+          : `Le take-profit doit être ${long ? 'au-dessus du' : 'sous le'} cours actuel.`,
+      );
+    }
+
+    patch[field] = value;
+  }
+
+  if ('trailingPct' in body) {
+    if (body.trailingPct === null) {
+      patch.trailingPct = undefined;
+      patch.extremePrice = undefined;
+    } else {
+      const pct = Number(body.trailingPct);
+
+      if (!(pct >= 0.1 && pct <= 50)) {
+        return bad(res, 'Le stop suiveur doit être compris entre 0,1 % et 50 %.');
+      }
+
+      patch.trailingPct = pct;
+      patch.extremePrice = price;
+    }
+  }
+
+  account.portfolio = {
+    ...account.portfolio,
+    positions: account.portfolio.positions.map((item) =>
+      item.symbol === symbol ? { ...item, ...patch } : item,
+    ),
+  };
+
+  processAccount(account);
+  dirty.add(account.pseudo);
+
+  res.json({ state: publicState(account) });
+});
+
+/* ---------------------------------------------------------
+   DÉMARRAGE
+   --------------------------------------------------------- */
+
+loadAccounts();
+setInterval(flushDirty, 3000);
+
+function shutdown() {
+  flushDirty();
+  process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
 app.listen(PORT, () => {
-  console.log(`Serveur Alpaca lancé sur http://localhost:${PORT} (flux ${FEED.toUpperCase()}, retard historique ${DELAY_MINUTES} min)`);
+  console.log(
+    `Serveur lancé sur http://localhost:${PORT} · mode ${MODE} (flux ${FEED.toUpperCase()}` +
+      `${DELAY_MINUTES ? `, retard ${DELAY_MINUTES} min` : ''}) · ${accounts.size} compte(s)`,
+  );
+  void pollLoop();
 });
