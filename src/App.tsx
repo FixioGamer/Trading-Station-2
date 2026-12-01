@@ -32,7 +32,6 @@ import {
   EPS,
   FEE_RATE,
   HISTORY_TTL_MS,
-  INDEX_SYMBOLS,
   INITIAL_VISIBLE,
   INTRADAY,
   LEVERAGES,
@@ -105,6 +104,24 @@ type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
 
 const SESSION_KEY = 'trading-station-session';
 const SEEN_KEY = 'trading-station-last-seen';
+
+/** Indices de la page Marchés : niveau estimé = cours de l'ETF × facteur. */
+const INDEX_TILES: { symbol: string; label: string; factor: number }[] = [
+  { symbol: 'SPY', label: 'S&P 500', factor: 10 },
+  { symbol: 'DIA', label: 'Dow Jones', factor: 100 },
+  { symbol: 'IWM', label: 'Russell 2000', factor: 10 },
+  // Facteur non rond : à calibrer (niveau de l'indice ÷ prix de QQQ relevés sur un site).
+  { symbol: 'QQQ', label: 'Nasdaq 100', factor: 41 },
+];
+
+/** Facteur calibré par le serveur (clôture officielle de l'indice ÷ clôture de l'ETF). */
+type IndexFactor = { factor: number; exact: boolean; day: string | null };
+
+const pointsFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
+const indexPoints = (value: number | undefined | null) =>
+  value === undefined || value === null || !Number.isFinite(value)
+    ? '—'
+    : pointsFormat.format(value);
 
 function loadSession(): Session | null {
   try {
@@ -194,7 +211,13 @@ function Stat({
 }
 
 /** Prix qui clignote en vert (hausse) ou en rouge (baisse) à chaque changement. */
-function LivePrice({ value }: { value: number | undefined }) {
+function LivePrice({
+  value,
+  format = moneyUSD,
+}: {
+  value: number | undefined;
+  format?: (value: number | undefined | null) => string;
+}) {
   const previous = useRef<number | undefined>(undefined);
   const [flash, setFlash] = useState<{ dir: 'up' | 'down' | ''; n: number }>({ dir: '', n: 0 });
 
@@ -209,7 +232,7 @@ function LivePrice({ value }: { value: number | undefined }) {
 
   return (
     <strong key={flash.n} className={flash.dir ? `flash-${flash.dir}` : ''}>
-      {moneyUSD(value)}
+      {format(value)}
     </strong>
   );
 }
@@ -432,7 +455,7 @@ function App() {
   const [bootTick, setBootTick] = useState(0);
   const [loggingIn, setLoggingIn] = useState(false);
   const [serverInfo, setServerInfo] = useState<{
-    mode: 'delayed' | 'iex' | 'realtime';
+    mode: AccountState['mode'];
     delayMinutes: number;
   }>({ mode: 'delayed', delayMinutes: 0 });
 
@@ -462,6 +485,7 @@ function App() {
   /* ---------- cours ---------- */
 
   const [quoteCache, setQuoteCache] = useState<Record<string, QuoteSnapshot>>({});
+  const [indexFactors, setIndexFactors] = useState<Record<string, IndexFactor>>({});
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
 
   const [chartData, setChartData] = useState<{ key: string; bars: Candle[] }>({
@@ -476,6 +500,9 @@ function App() {
   const [side, setSide] = useState<Side>('ACHAT');
   const [orderType, setOrderType] = useState<OrderType>('MARCHÉ');
   const [quantity, setQuantity] = useState('1');
+  // « amount » : montant investi (marge) × levier = exposition. « qty » : nombre de titres.
+  const [sizeMode, setSizeMode] = useState<'amount' | 'qty'>('amount');
+  const [amountText, setAmountText] = useState('1000');
   const [leverage, setLeverage] = useState('1');
   const [limitPrice, setLimitPrice] = useState('');
   const [stopPrice, setStopPrice] = useState('');
@@ -1004,7 +1031,7 @@ function App() {
   /* =======================================================
      COURS : lus depuis le cache du serveur
      - une requête pour les ~90 instruments
-     - mode différé : le serveur renouvelle ses données toutes les 15 s
+     - « Hors ligne » seulement après 3 échecs d'affilée
      - recul progressif en cas d'erreur
      ======================================================= */
 
@@ -1012,6 +1039,7 @@ function App() {
     const controller = new AbortController();
     let timer: number | undefined;
     let backoff = 0;
+    let failures = 0;
 
     const tick = async () => {
       if (controller.signal.aborted) return;
@@ -1026,6 +1054,16 @@ function App() {
       try {
         const result = await fetchSnapshots(ALL_SYMBOLS, controller.signal);
         if (controller.signal.aborted) return;
+
+        // Facteurs ETF → indice calibrés par le serveur (facultatif).
+        const extra = (result as unknown as { indexFactors?: Record<string, IndexFactor> })
+          .indexFactors;
+
+        if (extra) {
+          setIndexFactors((current) =>
+            JSON.stringify(current) === JSON.stringify(extra) ? current : extra,
+          );
+        }
 
         const now = Date.now();
         const cache = quoteCacheRef.current;
@@ -1071,6 +1109,7 @@ function App() {
         }
 
         backoff = 0;
+        failures = 0;
         setLiveStatus('live');
         wait = result.delayMinutes > 0 ? 3000 : marketOpenRef.current ? 1000 : 5000;
       } catch (error) {
@@ -1078,7 +1117,8 @@ function App() {
 
         backoff = Math.min(backoff === 0 ? 2000 : backoff * 2, 15000);
         wait = backoff;
-        setLiveStatus('error');
+        failures += 1;
+        if (failures >= 3) setLiveStatus('error');
         console.warn('Cours indisponibles :', error);
       }
 
@@ -1736,7 +1776,6 @@ function App() {
 
   /* ---------- ordres ---------- */
 
-  const quantityNumber = Number(quantity);
   const leverageNumber = Number(leverage);
   const limitNumber = parseDecimal(limitPrice);
   const stopNumber = parseDecimal(stopPrice);
@@ -1746,6 +1785,8 @@ function App() {
     side,
     orderType,
     quantity,
+    sizeMode,
+    amountText,
     leverage,
     limitPrice,
     stopPrice,
@@ -1766,6 +1807,38 @@ function App() {
     else if (orderType === 'STOP') estimatedPrice = stopNumber > 0 ? stopNumber : undefined;
     else estimatedPrice = limitNumber > 0 ? limitNumber : undefined;
   }
+
+  // Prix servant à convertir un montant en quantité.
+  const sizingPriceUSD =
+    estimatedPrice ?? (refPrice ? (direction === 1 ? askOf(refPrice) : bidOf(refPrice)) : undefined);
+
+  const amountNumber = parseDecimal(amountText);
+
+  // Mode « montant » : montant investi (marge) × levier = exposition. La quantité en découle.
+  const quantityNumber =
+    sizeMode === 'amount'
+      ? sizingPriceUSD && fx > 0 && amountNumber > 0 && leverageNumber > 0
+        ? Math.floor(((amountNumber * leverageNumber) / (sizingPriceUSD * fx)) * 1000) / 1000
+        : 0
+      : Number(quantity);
+
+  const exposureEUR = sizingPriceUSD && fx > 0 ? quantityNumber * sizingPriceUSD * fx : 0;
+
+  // Montant maximal : marge + frais ≤ liquidités.
+  const maxAmount =
+    leverageNumber > 0
+      ? Math.max(
+          0,
+          Math.floor(
+            Math.min(
+              portfolio.cashEUR - MIN_FEE_EUR,
+              portfolio.cashEUR / (1 + leverageNumber * FEE_RATE),
+            ) *
+              MAX_SAFETY *
+              100,
+          ) / 100,
+        )
+      : 0;
 
   const existingPosition = livePositions.find((p) => p.symbol === selectedAsset.symbol);
 
@@ -1837,7 +1910,17 @@ function App() {
     }
 
     if (!Number.isFinite(quantityNumber) || quantityNumber <= 0) {
-      notify('La quantité doit être supérieure à zéro.', 'error');
+      notify(
+        sizeMode === 'amount'
+          ? 'Entre un montant valide : il doit permettre d’acheter au moins 0,001 titre.'
+          : 'La quantité doit être supérieure à zéro.',
+        'error',
+      );
+      return;
+    }
+
+    if (sizeMode === 'amount' && closingQty === 0 && amountNumber + previewFee > portfolio.cashEUR) {
+      notify('Montant trop élevé : marge + frais dépassent tes liquidités. Utilise « Max ».', 'error');
       return;
     }
 
@@ -2002,6 +2085,7 @@ function App() {
   }, [selectedAsset.symbol, chartPrice]);
 
   const delayed = serverInfo.delayMinutes > 0;
+  const hybridMode = String(serverInfo.mode) === 'hybrid';
 
   const quotesStatusText =
     liveStatus === 'error'
@@ -2014,9 +2098,13 @@ function App() {
       ? 'Flux interrompu : dernier cours connu'
       : delayed
         ? `Données consolidées (SIP) différées de ${serverInfo.delayMinutes} min`
-        : serverInfo.mode === 'iex'
-          ? 'En direct · échanges IEX uniquement'
-          : 'En direct';
+        : hybridMode
+          ? market.open
+            ? 'En direct (transactions IEX) · variation calculée sur la clôture officielle'
+            : 'Marché fermé : clôture de la dernière séance'
+          : serverInfo.mode === 'iex'
+            ? 'En direct · échanges IEX uniquement'
+            : 'En direct';
 
   const navItems: { id: Tab; label: string }[] = [
     { id: 'marches', label: 'Marchés' },
@@ -2170,8 +2258,8 @@ function App() {
               <div>
                 <h1>Marchés</h1>
                 <p className="page-sub">
-                  Les indices sont suivis via des ETF (SPY, QQQ, DIA, IWM) : leur cours n’est pas
-                  celui de l’indice lui-même.
+                  Les niveaux des indices sont estimés à partir des ETF (SPY × 10, etc.) : la
+                  variation en % est fiable, le niveau est approximatif.
                 </p>
               </div>
 
@@ -2181,20 +2269,37 @@ function App() {
             </div>
 
             <div className="index-strip">
-              {INDEX_SYMBOLS.map((symbol) => {
-                const asset = ASSETS.find((item) => item.symbol === symbol);
-                const quote = quoteCache[symbol];
+              {INDEX_TILES.map((tile) => {
+                const asset = ASSETS.find((item) => item.symbol === tile.symbol);
+                const quote = quoteCache[tile.symbol];
                 if (!asset) return null;
+
+                const info = indexFactors[tile.symbol];
+                const factor = info?.factor ?? tile.factor;
 
                 return (
                   <button
                     type="button"
-                    key={symbol}
+                    key={tile.symbol}
                     className="index-tile"
                     onClick={() => selectAsset(asset)}
                   >
-                    <span className="index-name">{asset.name}</span>
-                    <LivePrice value={quote?.last} />
+                    <span className="index-name">
+                      {tile.label}{' '}
+                      <small
+                        title={
+                          info?.exact
+                            ? `Calibré sur la clôture officielle du ${info.day}`
+                            : 'Estimation : facteur par défaut'
+                        }
+                      >
+                        ({info?.exact ? 'calibré' : 'estimé'} · {tile.symbol} × {factor.toFixed(2)})
+                      </small>
+                    </span>
+                    <LivePrice
+                      value={quote ? quote.last * factor : undefined}
+                      format={indexPoints}
+                    />
                     <span className={signClass(quote?.changePct)}>
                       {quote ? arrowPercent(quote.changePct) : '—'}
                     </span>
@@ -2602,6 +2707,7 @@ function App() {
                       </strong>
                       <span>Prix moyen : {moneyUSD(existingPosition.averagePriceUSD)}</span>
                       <span>Marge : {moneyEUR(existingPosition.marginEUR)}</span>
+                      <span>Exposition : {moneyEUR(positionNotional(existingPosition, fx))}</span>
                       {existingPosition.stopLoss !== undefined && (
                         <span>
                           {existingPosition.trailingPct ? 'Stop suiveur' : 'Stop-loss'} :{' '}
@@ -2818,7 +2924,12 @@ function App() {
                               {position.name} · depuis {formatDuration(clock - position.openedAt)}
                             </small>
                           </td>
-                          <td className="num">{numberFormat(absQty)}</td>
+                          <td className="num">
+                            {numberFormat(absQty)}
+                            <small className="cell-sub">
+                              Exposition {moneyEUR(positionNotional(position, fx))}
+                            </small>
+                          </td>
                           <td className="num">{moneyUSD(position.averagePriceUSD)}</td>
                           <td className="num">{moneyUSD(position.lastPriceUSD)}</td>
                           <td className="num">{position.leverage.toFixed(1)}x</td>
@@ -3011,35 +3122,84 @@ function App() {
                   <option value="STOP-LIMITE">Stop-limite : seuil puis limite</option>
                 </select>
 
+                <div className="segmented" role="group" aria-label="Taille de l’ordre">
+                  <button
+                    type="button"
+                    className={sizeMode === 'amount' ? 'on' : ''}
+                    aria-pressed={sizeMode === 'amount'}
+                    onClick={() => setSizeMode('amount')}
+                  >
+                    Montant (€)
+                  </button>
+                  <button
+                    type="button"
+                    className={sizeMode === 'qty' ? 'on' : ''}
+                    aria-pressed={sizeMode === 'qty'}
+                    onClick={() => setSizeMode('qty')}
+                  >
+                    Quantité
+                  </button>
+                </div>
+
                 <div className="form-grid">
                   <div>
-                    <div className="label-row">
-                      <label className="field-label" htmlFor="order-quantity">
-                        Quantité
-                      </label>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={maxQuantity <= 0}
-                        title={
-                          maxQuantity > 0
-                            ? `Maximum : ${numberFormat(maxQuantity)} (selon liquidités, levier et frais)`
-                            : 'Liquidités insuffisantes'
-                        }
-                        onClick={() => setQuantity(String(maxQuantity))}
-                      >
-                        Max
-                      </button>
-                    </div>
-                    <input
-                      id="order-quantity"
-                      className="input"
-                      type="number"
-                      min="0.001"
-                      step="1"
-                      value={quantity}
-                      onChange={(event) => setQuantity(event.target.value)}
-                    />
+                    {sizeMode === 'amount' ? (
+                      <>
+                        <div className="label-row">
+                          <label className="field-label" htmlFor="order-amount">
+                            Montant investi (marge)
+                          </label>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            disabled={maxAmount <= 0}
+                            title="Maximum selon tes liquidités, le levier et les frais"
+                            onClick={() => setAmountText(String(maxAmount))}
+                          >
+                            Max
+                          </button>
+                        </div>
+                        <input
+                          id="order-amount"
+                          className="input"
+                          type="text"
+                          inputMode="decimal"
+                          autoComplete="off"
+                          value={amountText}
+                          onChange={(event) => setAmountText(cleanDecimal(event.target.value))}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <div className="label-row">
+                          <label className="field-label" htmlFor="order-quantity">
+                            Quantité
+                          </label>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            disabled={maxQuantity <= 0}
+                            title={
+                              maxQuantity > 0
+                                ? `Maximum : ${numberFormat(maxQuantity)} (selon liquidités, levier et frais)`
+                                : 'Liquidités insuffisantes'
+                            }
+                            onClick={() => setQuantity(String(maxQuantity))}
+                          >
+                            Max
+                          </button>
+                        </div>
+                        <input
+                          id="order-quantity"
+                          className="input"
+                          type="number"
+                          min="0.001"
+                          step="1"
+                          value={quantity}
+                          onChange={(event) => setQuantity(event.target.value)}
+                        />
+                      </>
+                    )}
                   </div>
 
                   <div>
@@ -3060,6 +3220,14 @@ function App() {
                     </select>
                   </div>
                 </div>
+
+                {sizeMode === 'amount' && (
+                  <p className="hint">
+                    Exposition : <strong>{moneyEUR(exposureEUR)}</strong> (
+                    {numberFormat(quantityNumber)} titres). Une variation de 1 % du cours change ton
+                    résultat de <strong>{moneyEUR(exposureEUR / 100)}</strong>.
+                  </p>
+                )}
 
                 {liqMovePct !== null && (
                   <div className="alert warn" role="alert">
@@ -3164,7 +3332,7 @@ function App() {
                     <strong>{moneyUSD(estimatedPrice)}</strong>
                   </div>
                   <div>
-                    <span>Montant de l’ordre</span>
+                    <span>Montant de l’ordre (exposition)</span>
                     <strong>{previewNotional > 0 ? moneyEUR(previewNotional) : '—'}</strong>
                   </div>
                   <div>
