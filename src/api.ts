@@ -1,5 +1,6 @@
 import type { UTCTimestamp } from 'lightweight-charts';
-import type { ApiCandle, Candle, Period, Session } from './shared';
+import type { ApiCandle, Candle, Session } from './shared';
+import type { Period } from './intervals';
 
 /* =========================================================
    ERREURS
@@ -205,8 +206,9 @@ export type ApiSnapshot = {
 
 export type SnapshotsResult = {
   snapshots: Record<string, ApiSnapshot>;
-  mode: 'delayed' | 'iex' | 'realtime';
+  mode: 'delayed' | 'iex' | 'realtime' | 'hybrid';
   delayMinutes: number;
+  indexFactors?: Record<string, { factor: number; exact: boolean; day: string | null }>;
 };
 
 export async function fetchSnapshots(
@@ -228,6 +230,7 @@ export async function fetchSnapshots(
     snapshots: payload.snapshots,
     mode: payload.mode ?? 'delayed',
     delayMinutes: payload.delayMinutes ?? 0,
+    indexFactors: payload.indexFactors,
   };
 }
 

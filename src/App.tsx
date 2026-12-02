@@ -23,6 +23,8 @@ import {
   type IndicatorDef,
   type IndicatorPrefs,
 } from './indicators';
+import { INITIAL_VISIBLE, INTRADAY, PERIODS, type Period } from './intervals';
+import { computeAutoLevels } from './autoLevels';
 import {
   ALL_SYMBOLS,
   ASSETS,
@@ -32,14 +34,11 @@ import {
   EPS,
   FEE_RATE,
   HISTORY_TTL_MS,
-  INITIAL_VISIBLE,
-  INTRADAY,
   LEVERAGES,
   LIQ_RATIO,
   MARGIN_WARNING_RATIO,
   MAX_SAFETY,
   MIN_FEE_EUR,
-  PERIODS,
   SPREAD_RATE,
   STARTING_CASH,
   THEME,
@@ -95,12 +94,30 @@ import {
   type Tab,
   type Toast,
   type Notice,
-  type Period,
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
+type AppTab = Tab | 'classement';
+type AppSettings = Settings & { showInRanking?: boolean };
+
+type LbEntry = {
+  rank: number;
+  pseudo: string;
+  equity: number;
+  gainAll: number;
+  gainMonth: number;
+  gainMonthPct: number;
+  trades: number;
+};
+type LbResult = {
+  period: 'month' | 'all';
+  month: string;
+  total: number;
+  entries: LbEntry[];
+  me: (LbEntry & { rank: number | null; hidden?: boolean; tainted?: boolean }) | null;
+};
 
 const SESSION_KEY = 'trading-station-session';
 const SEEN_KEY = 'trading-station-last-seen';
@@ -110,11 +127,9 @@ const INDEX_TILES: { symbol: string; label: string; factor: number }[] = [
   { symbol: 'SPY', label: 'S&P 500', factor: 10 },
   { symbol: 'DIA', label: 'Dow Jones', factor: 100 },
   { symbol: 'IWM', label: 'Russell 2000', factor: 10 },
-  // Facteur non rond : à calibrer (niveau de l'indice ÷ prix de QQQ relevés sur un site).
   { symbol: 'QQQ', label: 'Nasdaq 100', factor: 41 },
 ];
 
-/** Facteur calibré par le serveur (clôture officielle de l'indice ÷ clôture de l'ETF). */
 type IndexFactor = { factor: number; exact: boolean; day: string | null };
 
 const pointsFormat = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
@@ -137,6 +152,20 @@ function loadSession(): Session | null {
     return null;
   }
 }
+
+const loginWrapStyle = {
+  minHeight: '100vh',
+  display: 'grid',
+  placeItems: 'center',
+  padding: 20,
+} as const;
+const loginCardStyle = {
+  width: 'min(420px, 100%)',
+  padding: 28,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+} as const;
 
 /* =========================================================
    PETITS COMPOSANTS
@@ -374,8 +403,8 @@ function LoginScreen({
   const [pin, setPin] = useState('');
 
   return (
-    <div className="login-wrap">
-      <div className="login-card panel">
+    <div className="login-wrap" style={loginWrapStyle}>
+      <div className="login-card panel" style={loginCardStyle}>
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">T</div>
           <div className="brand-name">Trading Station</div>
@@ -461,7 +490,7 @@ function App() {
 
   /* ---------- navigation et filtres ---------- */
 
-  const [activeTab, setActiveTab] = useState<Tab>('marches');
+  const [activeTab, setActiveTab] = useState<AppTab>('marches');
   const [selectedAsset, setSelectedAsset] = useState<Asset>(ASSETS[0]);
   const [period, setPeriod] = useState<Period>('1day');
 
@@ -477,10 +506,16 @@ function App() {
 
   const [favorites, setFavorites] = useState<string[]>(DEFAULT_FAVORITES);
   const [levels, setLevels] = useState<Record<string, PriceLevel[]>>({});
-  const [settings, setSettings] = useState<Settings>({ afterHours: false });
+  const [settings, setSettings] = useState<AppSettings>({ afterHours: false });
   const [usdEurText, setUsdEurText] = useState(DEFAULT_USD_EUR);
   const [portfolio, setPortfolio] = useState<Portfolio>(emptyPortfolio);
   const [equity, setEquity] = useState<EquityPoint[]>([]);
+
+  /* ---------- classement ---------- */
+
+  const [lbPeriod, setLbPeriod] = useState<'month' | 'all'>('month');
+  const [lb, setLb] = useState<LbResult | null>(null);
+  const [lbError, setLbError] = useState('');
 
   /* ---------- cours ---------- */
 
@@ -500,7 +535,6 @@ function App() {
   const [side, setSide] = useState<Side>('ACHAT');
   const [orderType, setOrderType] = useState<OrderType>('MARCHÉ');
   const [quantity, setQuantity] = useState('1');
-  // « amount » : montant investi (marge) × levier = exposition. « qty » : nombre de titres.
   const [sizeMode, setSizeMode] = useState<'amount' | 'qty'>('amount');
   const [amountText, setAmountText] = useState('1000');
   const [leverage, setLeverage] = useState('1');
@@ -522,6 +556,7 @@ function App() {
   const [showVolume, setShowVolume] = useState(true);
   const [showRSI, setShowRSI] = useState(true);
   const [showMACD, setShowMACD] = useState(true);
+  const [showAutoSR, setShowAutoSR] = useState(true);
 
   const [indPrefs, setIndPrefs] = useState<IndicatorPrefs>(loadIndicatorPrefs);
   const [indQuery, setIndQuery] = useState('');
@@ -566,9 +601,11 @@ function App() {
   const equitySeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
 
   const priceLinesRef = useRef<Map<number, PriceLineHandle>>(new Map());
+  const autoLinesRef = useRef<PriceLineHandle[]>([]);
   const fitKeyRef = useRef('');
   const periodRef = useRef<Period>(period);
   const barsRef = useRef<Candle[]>(EMPTY_BARS);
+  const pollCountRef = useRef(0);
 
   const sessionRef = useRef<Session | null>(session);
   const quoteCacheRef = useRef(quoteCache);
@@ -594,7 +631,11 @@ function App() {
   const selectedQuote = quoteCache[selectedAsset.symbol];
   const currentLevels = levels[selectedAsset.symbol] ?? [];
 
-  // Les positions sont valorisées avec le dernier cours reçu dans le navigateur.
+  const autoLevels = useMemo(
+    () => (showAutoSR ? computeAutoLevels(bars) : []),
+    [bars, showAutoSR],
+  );
+
   const livePositions = useMemo(
     () =>
       portfolio.positions.map((position) => {
@@ -793,7 +834,6 @@ function App() {
     }, 6500);
   }, []);
 
-  /** Affiche les évènements du serveur pas encore vus (stops, exécutions, liquidations…). */
   const ingestNotices = useCallback(
     (list: ServerNotice[], initial: boolean, pseudo: string) => {
       const seen = seenNoticesRef.current;
@@ -829,8 +869,10 @@ function App() {
 
   const applyState = useCallback(
     (state: AccountState, initial: boolean) => {
-      setPortfolio(state.portfolio);
-      setEquity(state.equity);
+      if (state.portfolio) setPortfolio(state.portfolio);
+
+      // Le serveur n'envoie la courbe que si on la demande (?equity=1).
+      if (Array.isArray(state.equity)) setEquity(state.equity);
 
       setServerInfo((previous) =>
         previous.mode === state.mode && previous.delayMinutes === state.delayMinutes
@@ -849,10 +891,10 @@ function App() {
         setFavorites(state.favorites);
         setLevels(state.levels);
         setUsdEurText(state.usdEur);
-        setSettings(state.settings);
+        setSettings(state.settings as AppSettings);
       }
 
-      ingestNotices(state.notices, initial, state.pseudo);
+      ingestNotices(Array.isArray(state.notices) ? state.notices : [], initial, state.pseudo);
     },
     [ingestNotices],
   );
@@ -877,10 +919,10 @@ function App() {
     setSettings({ afterHours: false });
     setUsdEurText(DEFAULT_USD_EUR);
     setActiveTab('marches');
+    setLb(null);
     setAuthError(message);
   }, []);
 
-  /** Requête authentifiée : une réponse 401 ramène à l'écran de connexion. */
   const callApi = useCallback(
     async <T,>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<T> => {
       try {
@@ -949,7 +991,7 @@ function App() {
     const controller = new AbortController();
     let retry: number | undefined;
 
-    apiRequest<AccountState>('GET', '/api/state', session, undefined, controller.signal)
+    apiRequest<AccountState>('GET', '/api/state?equity=1', session, undefined, controller.signal)
       .then((state) => {
         if (controller.signal.aborted) return;
         applyState(state, true);
@@ -974,7 +1016,8 @@ function App() {
     };
   }, [session, accountReady, bootTick, applyState, clearSession]);
 
-  // Le serveur fait tourner le moteur d'ordres : on relit l'état toutes les 3 s.
+  // Le serveur fait tourner le moteur d'ordres : on relit l'état toutes les 3 s
+  // (avec la courbe d'équité environ toutes les 30 s).
   useEffect(() => {
     if (!session || !accountReady) return;
 
@@ -983,8 +1026,15 @@ function App() {
     const id = window.setInterval(async () => {
       if (document.hidden || stopped) return;
 
+      pollCountRef.current += 1;
+      const withEquity = pollCountRef.current % 10 === 0;
+
       try {
-        const state = await apiRequest<AccountState>('GET', '/api/state', sessionRef.current);
+        const state = await apiRequest<AccountState>(
+          'GET',
+          withEquity ? '/api/state?equity=1' : '/api/state',
+          sessionRef.current,
+        );
         if (!stopped) applyState(state, false);
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) clearSession(error.message);
@@ -997,7 +1047,7 @@ function App() {
     };
   }, [session, accountReady, applyState, clearSession]);
 
-  // Préférences (favoris, niveaux, taux de change, option hors séance) → serveur.
+  // Préférences (favoris, niveaux, taux de change, options) → serveur.
   useEffect(() => {
     if (!accountReady) return;
 
@@ -1023,16 +1073,48 @@ function App() {
     return () => window.clearTimeout(id);
   }, [accountReady, favorites, levels, usdEurText, settings, notify, clearSession]);
 
-  // Indicateurs actifs et favoris (stockés dans le navigateur).
   useEffect(() => {
     saveIndicatorPrefs(indPrefs);
   }, [indPrefs]);
 
   /* =======================================================
+     CLASSEMENT
+     ======================================================= */
+
+  useEffect(() => {
+    if (activeTab !== 'classement' || !accountReady) return;
+
+    let stopped = false;
+
+    const load = async () => {
+      try {
+        const result = await apiRequest<LbResult>(
+          'GET',
+          `/api/leaderboard?period=${lbPeriod}`,
+          sessionRef.current,
+        );
+        if (!stopped) {
+          setLb(result);
+          setLbError('');
+        }
+      } catch (error) {
+        if (!stopped) {
+          setLbError(error instanceof Error ? error.message : 'Classement indisponible.');
+        }
+      }
+    };
+
+    void load();
+    const id = window.setInterval(() => void load(), 10_000);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [activeTab, accountReady, lbPeriod]);
+
+  /* =======================================================
      COURS : lus depuis le cache du serveur
-     - une requête pour les ~90 instruments
-     - « Hors ligne » seulement après 3 échecs d'affilée
-     - recul progressif en cas d'erreur
      ======================================================= */
 
   useEffect(() => {
@@ -1055,7 +1137,6 @@ function App() {
         const result = await fetchSnapshots(ALL_SYMBOLS, controller.signal);
         if (controller.signal.aborted) return;
 
-        // Facteurs ETF → indice calibrés par le serveur (facultatif).
         const extra = (result as unknown as { indexFactors?: Record<string, IndexFactor> })
           .indexFactors;
 
@@ -1134,7 +1215,7 @@ function App() {
   }, []);
 
   /* =======================================================
-     HISTORIQUE DU GRAPHIQUE (avec actualisation silencieuse)
+     HISTORIQUE DU GRAPHIQUE
      ======================================================= */
 
   useEffect(() => {
@@ -1310,6 +1391,7 @@ function App() {
       bollLowerRef.current = null;
 
       priceLinesRef.current.clear();
+      autoLinesRef.current = [];
     };
   }, [activeTab, accountReady]);
 
@@ -1487,7 +1569,6 @@ function App() {
         `Bas ${latest.low.toFixed(2)}   Clôt. ${latest.close.toFixed(2)}`;
     }
 
-    // Le zoom n'est réinitialisé que lorsqu'on change d'instrument ou de période.
     if (fitKeyRef.current !== chartKey) {
       fitKeyRef.current = chartKey;
 
@@ -1612,7 +1693,7 @@ function App() {
     };
   }, [overlayInd, bars, activeTab, mainVersion]);
 
-  /* ---------- Supports et résistances ---------- */
+  /* ---------- Supports et résistances (manuels) ---------- */
 
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -1644,6 +1725,32 @@ function App() {
 
     priceLinesRef.current = next;
   }, [currentLevels, activeTab, mainVersion]);
+
+  /* ---------- Supports et résistances (automatiques) ---------- */
+
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series || activeTab !== 'graphique') return;
+
+    for (const handle of autoLinesRef.current) {
+      try {
+        series.removePriceLine(handle);
+      } catch {
+        // Ligne déjà supprimée avec l'ancien graphique.
+      }
+    }
+
+    autoLinesRef.current = autoLevels.map((level) =>
+      series.createPriceLine({
+        price: level.price,
+        color: level.type === 'SUPPORT' ? 'rgba(46,189,133,0.75)' : 'rgba(246,70,93,0.75)',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: level.type === 'SUPPORT' ? 'S auto' : 'R auto',
+      }),
+    );
+  }, [autoLevels, activeTab, mainVersion]);
 
   /* ---------- Courbe d'équité (onglet portefeuille) ---------- */
 
@@ -1808,13 +1915,11 @@ function App() {
     else estimatedPrice = limitNumber > 0 ? limitNumber : undefined;
   }
 
-  // Prix servant à convertir un montant en quantité.
   const sizingPriceUSD =
     estimatedPrice ?? (refPrice ? (direction === 1 ? askOf(refPrice) : bidOf(refPrice)) : undefined);
 
   const amountNumber = parseDecimal(amountText);
 
-  // Mode « montant » : montant investi (marge) × levier = exposition. La quantité en découle.
   const quantityNumber =
     sizeMode === 'amount'
       ? sizingPriceUSD && fx > 0 && amountNumber > 0 && leverageNumber > 0
@@ -1824,7 +1929,6 @@ function App() {
 
   const exposureEUR = sizingPriceUSD && fx > 0 ? quantityNumber * sizingPriceUSD * fx : 0;
 
-  // Montant maximal : marge + frais ≤ liquidités.
   const maxAmount =
     leverageNumber > 0
       ? Math.max(
@@ -1869,7 +1973,6 @@ function App() {
 
   const liqMovePct = leverageNumber > 20 ? ((1 - LIQ_RATIO) / leverageNumber) * 100 : null;
 
-  // Quantité maximale : marge + frais ≤ liquidités.
   const maxPriceUSD =
     estimatedPrice ?? (refPrice ? (direction === 1 ? askOf(refPrice) : bidOf(refPrice)) : undefined);
 
@@ -1896,6 +1999,14 @@ function App() {
     maxQuantity = Math.floor((closable + opening) * 1000) / 1000;
   }
 
+  function applyQuickPct(pct: number) {
+    if (sizeMode === 'amount') {
+      setAmountText(String(Math.floor(maxAmount * pct * 100) / 100));
+    } else {
+      setQuantity(String(Math.floor(maxQuantity * pct * 1000) / 1000));
+    }
+  }
+
   async function submitOrder() {
     const price = selectedQuote?.last ?? lastBar?.close;
 
@@ -1905,7 +2016,7 @@ function App() {
     }
 
     if (fx <= 0) {
-      notify('Entre un taux USD/EUR valide.', 'error');
+      notify('Taux USD/EUR indisponible.', 'error');
       return;
     }
 
@@ -1929,7 +2040,6 @@ function App() {
       return;
     }
 
-    // Première pression : on demande confirmation. Le serveur revalide tout à l'envoi.
     if (!awaitingConfirmation) {
       setConfirmKey(draftKey);
       return;
@@ -2106,11 +2216,12 @@ function App() {
             ? 'En direct · échanges IEX uniquement'
             : 'En direct';
 
-  const navItems: { id: Tab; label: string }[] = [
+  const navItems: { id: AppTab; label: string }[] = [
     { id: 'marches', label: 'Marchés' },
     { id: 'graphique', label: 'Graphique' },
     { id: 'portefeuille', label: 'Portefeuille' },
     { id: 'ordres', label: 'Ordres' },
+    { id: 'classement', label: 'Classement' },
   ];
 
   const overlayOptions = [
@@ -2121,6 +2232,7 @@ function App() {
     { label: 'EMA 20', active: showEMA20, toggle: () => setShowEMA20((v) => !v), color: '#47d7be' },
     { label: 'Bollinger', active: showBollinger, toggle: () => setShowBollinger((v) => !v), color: '#8e95f0' },
     { label: 'Volume', active: showVolume, toggle: () => setShowVolume((v) => !v), color: '#7c8db3' },
+    { label: 'S/R auto', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), color: '#2ebd85' },
   ];
 
   const sortHeader = (key: SortKey, label: string, numeric = false) => (
@@ -2161,8 +2273,8 @@ function App() {
   if (!accountReady) {
     return (
       <div className="app">
-        <div className="login-wrap">
-          <div className="login-card panel">
+        <div className="login-wrap" style={loginWrapStyle}>
+          <div className="login-card panel" style={loginCardStyle}>
             <div className="brand">
               <div className="brand-mark" aria-hidden="true">T</div>
               <div className="brand-name">Trading Station</div>
@@ -2178,6 +2290,353 @@ function App() {
       </div>
     );
   }
+
+  /* =======================================================
+     FORMULAIRE D'ORDRE (utilisé dans « Ordres » et à côté du graphique)
+     ======================================================= */
+
+  const renderOrderForm = (compact: boolean) => (
+    <div className={`panel pad order-form ${compact ? 'compact' : ''}`}>
+      <h2>Nouvel ordre</h2>
+
+      {!compact && (
+        <>
+          <label className="field-label" htmlFor="order-asset">
+            Instrument
+          </label>
+          <select
+            id="order-asset"
+            className="select"
+            value={selectedAsset.symbol}
+            onChange={(event) => {
+              const asset = ASSETS.find((item) => item.symbol === event.target.value);
+              if (asset) setSelectedAsset(asset);
+            }}
+          >
+            {ASSETS.map((asset) => (
+              <option key={asset.symbol} value={asset.symbol}>
+                {asset.symbol} — {asset.name}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+
+      {compact && (
+        <p className="muted">
+          {selectedAsset.name} ({selectedAsset.symbol})
+        </p>
+      )}
+
+      <div className="side-toggle" role="group" aria-label="Sens de l’ordre">
+        <button
+          type="button"
+          className={side === 'ACHAT' ? 'buy on' : 'buy'}
+          aria-pressed={side === 'ACHAT'}
+          onClick={() => setSide('ACHAT')}
+        >
+          Acheter
+        </button>
+        <button
+          type="button"
+          className={side === 'VENTE' ? 'sell on' : 'sell'}
+          aria-pressed={side === 'VENTE'}
+          onClick={() => setSide('VENTE')}
+        >
+          Vendre
+        </button>
+      </div>
+
+      <label className="field-label" htmlFor={`order-type-${compact ? 'c' : 'f'}`}>
+        Type d’ordre
+      </label>
+      <select
+        id={`order-type-${compact ? 'c' : 'f'}`}
+        className="select"
+        value={orderType}
+        onChange={(event) => setOrderType(event.target.value as OrderType)}
+      >
+        <option value="MARCHÉ">Au marché : immédiat</option>
+        <option value="LIMITE">Limite : prix maximum / minimum</option>
+        <option value="STOP">Stop : se déclenche au seuil</option>
+        <option value="STOP-LIMITE">Stop-limite : seuil puis limite</option>
+      </select>
+
+      <div className="segmented" role="group" aria-label="Taille de l’ordre">
+        <button
+          type="button"
+          className={sizeMode === 'amount' ? 'on' : ''}
+          aria-pressed={sizeMode === 'amount'}
+          onClick={() => setSizeMode('amount')}
+        >
+          Montant (€)
+        </button>
+        <button
+          type="button"
+          className={sizeMode === 'qty' ? 'on' : ''}
+          aria-pressed={sizeMode === 'qty'}
+          onClick={() => setSizeMode('qty')}
+        >
+          Quantité
+        </button>
+      </div>
+
+      <div className="form-grid">
+        <div>
+          {sizeMode === 'amount' ? (
+            <>
+              <div className="label-row">
+                <label className="field-label" htmlFor="order-amount">
+                  Montant investi (marge)
+                </label>
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={maxAmount <= 0}
+                  title="Maximum selon tes liquidités, le levier et les frais"
+                  onClick={() => setAmountText(String(maxAmount))}
+                >
+                  Max
+                </button>
+              </div>
+              <input
+                id="order-amount"
+                className="input"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                value={amountText}
+                onChange={(event) => setAmountText(cleanDecimal(event.target.value))}
+              />
+            </>
+          ) : (
+            <>
+              <div className="label-row">
+                <label className="field-label" htmlFor="order-quantity">
+                  Quantité
+                </label>
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={maxQuantity <= 0}
+                  title={
+                    maxQuantity > 0
+                      ? `Maximum : ${numberFormat(maxQuantity)} (selon liquidités, levier et frais)`
+                      : 'Liquidités insuffisantes'
+                  }
+                  onClick={() => setQuantity(String(maxQuantity))}
+                >
+                  Max
+                </button>
+              </div>
+              <input
+                id="order-quantity"
+                className="input"
+                type="number"
+                min="0.001"
+                step="1"
+                value={quantity}
+                onChange={(event) => setQuantity(event.target.value)}
+              />
+            </>
+          )}
+        </div>
+
+        <div>
+          <label className="field-label" htmlFor="order-leverage">
+            Levier
+          </label>
+          <select
+            id="order-leverage"
+            className="select"
+            value={leverage}
+            onChange={(event) => setLeverage(event.target.value)}
+          >
+            {LEVERAGES.map((item) => (
+              <option key={item} value={item}>
+                {item}x
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="quick-pcts" role="group" aria-label="Part du maximum">
+        {[0.25, 0.5, 0.75, 1].map((pct) => (
+          <button
+            type="button"
+            key={pct}
+            disabled={(sizeMode === 'amount' ? maxAmount : maxQuantity) <= 0}
+            onClick={() => applyQuickPct(pct)}
+          >
+            {pct * 100} %
+          </button>
+        ))}
+      </div>
+
+      {sizeMode === 'amount' && (
+        <p className="hint">
+          Exposition : <strong>{moneyEUR(exposureEUR)}</strong> ({numberFormat(quantityNumber)}{' '}
+          titres). Une variation de 1 % du cours change ton résultat de{' '}
+          <strong>{moneyEUR(exposureEUR / 100)}</strong>.
+        </p>
+      )}
+
+      {liqMovePct !== null && (
+        <div className="alert warn" role="alert">
+          <strong>Levier {leverageNumber}x :</strong> une variation de{' '}
+          <strong>{numberFormat(liqMovePct)} %</strong> contre ta position suffit à la liquider
+          (marge restante &lt; {Math.round(LIQ_RATIO * 100)} %). L’écart achat/vente (
+          {(SPREAD_RATE * 100).toFixed(2)} %) et les frais rapprochent encore ce seuil.
+        </div>
+      )}
+
+      {(orderType === 'LIMITE' || orderType === 'STOP-LIMITE') && (
+        <>
+          <label className="field-label" htmlFor="order-limit">
+            Prix limite (USD)
+          </label>
+          <input
+            id="order-limit"
+            className="input"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            value={limitPrice}
+            onChange={(event) => setLimitPrice(cleanDecimal(event.target.value))}
+          />
+        </>
+      )}
+
+      {(orderType === 'STOP' || orderType === 'STOP-LIMITE') && (
+        <>
+          <label className="field-label" htmlFor="order-stop">
+            Prix de déclenchement (USD)
+          </label>
+          <input
+            id="order-stop"
+            className="input"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            value={stopPrice}
+            onChange={(event) => setStopPrice(cleanDecimal(event.target.value))}
+          />
+        </>
+      )}
+
+      <div className="form-grid">
+        <div>
+          <label className="field-label" htmlFor="order-sl">
+            Stop-loss (option)
+          </label>
+          <input
+            id="order-sl"
+            className="input"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            value={stopLossText}
+            onChange={(event) => setStopLossText(cleanDecimal(event.target.value))}
+          />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="order-tp">
+            Take-profit (option)
+          </label>
+          <input
+            id="order-tp"
+            className="input"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            value={takeProfitText}
+            onChange={(event) => setTakeProfitText(cleanDecimal(event.target.value))}
+          />
+        </div>
+      </div>
+
+      <label className="field-label" htmlFor="order-trail">
+        Stop suiveur en % (option)
+      </label>
+      <input
+        id="order-trail"
+        className="input"
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        placeholder="ex. 5 : le stop reste 5 % sous le plus haut"
+        value={trailingText}
+        onChange={(event) => setTrailingText(cleanDecimal(event.target.value))}
+      />
+      {!compact && (
+        <p className="muted">
+          Le stop monte avec le cours (ou descend si tu es en vente à découvert) et ne recule
+          jamais.
+        </p>
+      )}
+
+      <div className="preview">
+        <div>
+          <span>Cours de référence</span>
+          <strong>{moneyUSD(refPrice)}</strong>
+        </div>
+        <div>
+          <span>Prix d’exécution estimé</span>
+          <strong>{moneyUSD(estimatedPrice)}</strong>
+        </div>
+        <div>
+          <span>Montant de l’ordre (exposition)</span>
+          <strong>{previewNotional > 0 ? moneyEUR(previewNotional) : '—'}</strong>
+        </div>
+        <div>
+          <span>Marge requise</span>
+          <strong>{previewMargin > 0 ? moneyEUR(previewMargin) : '—'}</strong>
+        </div>
+        <div>
+          <span>Frais estimés</span>
+          <strong>{previewFee > 0 ? moneyEUR(previewFee) : '—'}</strong>
+        </div>
+        <div>
+          <span>Liquidation estimée</span>
+          <strong>{moneyUSD(liquidationPrice)}</strong>
+        </div>
+        <div>
+          <span>Liquidités disponibles</span>
+          <strong>{moneyEUR(portfolio.cashEUR)}</strong>
+        </div>
+      </div>
+
+      {existingPosition && closingQty > 0 && (
+        <p className="hint">
+          Cet ordre {openingQty > EPS ? 'clôture puis inverse' : 'réduit ou clôture'} ta position{' '}
+          {existingPosition.quantity > 0 ? 'longue' : 'vendeuse'} de{' '}
+          {numberFormat(Math.abs(existingPosition.quantity))} titres.
+        </p>
+      )}
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={settings.afterHours}
+          onChange={(event) =>
+            setSettings((current) => ({ ...current, afterHours: event.target.checked }))
+          }
+        />
+        <span>Autoriser l’exécution hors séance</span>
+      </label>
+
+      <button
+        type="button"
+        className={`btn-submit ${side === 'VENTE' ? 'sell' : ''} ${awaitingConfirmation ? 'confirm' : ''}`}
+        onClick={submitOrder}
+      >
+        {awaitingConfirmation
+          ? `Confirmer ${side === 'ACHAT' ? 'l’achat' : 'la vente'}`
+          : `Vérifier ${side === 'ACHAT' ? 'l’achat' : 'la vente'}`}
+      </button>
+    </div>
+  );
 
   /* =======================================================
      RENDU
@@ -2657,6 +3116,63 @@ function App() {
               </div>
 
               <aside className="chart-side">
+                {renderOrderForm(true)}
+
+                <div className="panel side-card">
+                  <h3>Ma position</h3>
+
+                  {existingPosition ? (
+                    <div className="position-mini">
+                      <strong>
+                        {existingPosition.quantity > 0 ? 'Long' : 'Short'}{' '}
+                        {numberFormat(Math.abs(existingPosition.quantity))} titres
+                      </strong>
+                      <span>Prix moyen : {moneyUSD(existingPosition.averagePriceUSD)}</span>
+                      <span>Marge : {moneyEUR(existingPosition.marginEUR)}</span>
+                      <span>Exposition : {moneyEUR(positionNotional(existingPosition, fx))}</span>
+                      {existingPosition.stopLoss !== undefined && (
+                        <span>
+                          {existingPosition.trailingPct ? 'Stop suiveur' : 'Stop-loss'} :{' '}
+                          {moneyUSD(existingPosition.stopLoss)}
+                        </span>
+                      )}
+                      <span className={signClass(positionPnL(existingPosition, fx))}>
+                        Résultat latent : {moneyEUR(positionPnL(existingPosition, fx))}
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="muted">Aucune position sur cet instrument.</p>
+                  )}
+
+                  <button
+                    className="btn order-jump block"
+                    type="button"
+                    onClick={() => setActiveTab('ordres')}
+                  >
+                    Ordres en plein écran
+                  </button>
+                </div>
+
+                <div className="panel side-card">
+                  <h3>S/R automatiques</h3>
+                  {showAutoSR && autoLevels.length > 0 ? (
+                    autoLevels.map((level) => (
+                      <div className="level-auto-row" key={`${level.type}-${level.price}`}>
+                        <span className={level.type === 'SUPPORT' ? 'pos' : 'neg'}>
+                          {level.type === 'SUPPORT' ? 'Support' : 'Résistance'}
+                        </span>
+                        <span>
+                          {moneyUSD(level.price)} <small>({level.touches} touches)</small>
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="muted">
+                      {showAutoSR ? 'Pas assez de données.' : 'Désactivés (puce « S/R auto »).'}
+                    </p>
+                  )}
+                </div>
+
                 <div className="panel side-card">
                   <h3>Analyse technique</h3>
                   {(
@@ -2694,41 +3210,6 @@ function App() {
                     <span>MM 200</span>
                     <strong>{moneyUSD(indicators.last.sma200)}</strong>
                   </div>
-                </div>
-
-                <div className="panel side-card">
-                  <h3>Ma position</h3>
-
-                  {existingPosition ? (
-                    <div className="position-mini">
-                      <strong>
-                        {existingPosition.quantity > 0 ? 'Long' : 'Short'}{' '}
-                        {numberFormat(Math.abs(existingPosition.quantity))} titres
-                      </strong>
-                      <span>Prix moyen : {moneyUSD(existingPosition.averagePriceUSD)}</span>
-                      <span>Marge : {moneyEUR(existingPosition.marginEUR)}</span>
-                      <span>Exposition : {moneyEUR(positionNotional(existingPosition, fx))}</span>
-                      {existingPosition.stopLoss !== undefined && (
-                        <span>
-                          {existingPosition.trailingPct ? 'Stop suiveur' : 'Stop-loss'} :{' '}
-                          {moneyUSD(existingPosition.stopLoss)}
-                        </span>
-                      )}
-                      <span className={signClass(positionPnL(existingPosition, fx))}>
-                        Résultat latent : {moneyEUR(positionPnL(existingPosition, fx))}
-                      </span>
-                    </div>
-                  ) : (
-                    <p className="muted">Aucune position sur cet instrument.</p>
-                  )}
-
-                  <button
-                    className="btn btn-primary block"
-                    type="button"
-                    onClick={() => setActiveTab('ordres')}
-                  >
-                    Passer un ordre
-                  </button>
                 </div>
               </aside>
             </div>
@@ -2861,19 +3342,20 @@ function App() {
             <div className="panel pad fx-panel">
               <div>
                 <strong>Taux de change USD → EUR</strong>
+                <p className="muted">
+                  Taux officiel de la BCE, mis à jour automatiquement : 1 USD = {usdEurText} EUR.
+                </p>
               </div>
 
-              <label className="fx-field">
-                <span>1 USD =</span>
+              <label className="check">
                 <input
-                  className="input fx-input"
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={usdEurText}
-                  onChange={(event) => setUsdEurText(event.target.value)}
+                  type="checkbox"
+                  checked={settings.showInRanking !== false}
+                  onChange={(event) =>
+                    setSettings((current) => ({ ...current, showInRanking: event.target.checked }))
+                  }
                 />
-                <span>EUR</span>
+                <span>Apparaître dans le classement</span>
               </label>
             </div>
 
@@ -3066,320 +3548,7 @@ function App() {
             </div>
 
             <div className="order-layout">
-              <div className="panel pad order-form">
-                <h2>Nouvel ordre</h2>
-
-                <label className="field-label" htmlFor="order-asset">
-                  Instrument
-                </label>
-                <select
-                  id="order-asset"
-                  className="select"
-                  value={selectedAsset.symbol}
-                  onChange={(event) => {
-                    const asset = ASSETS.find((item) => item.symbol === event.target.value);
-                    if (asset) setSelectedAsset(asset);
-                  }}
-                >
-                  {ASSETS.map((asset) => (
-                    <option key={asset.symbol} value={asset.symbol}>
-                      {asset.symbol} — {asset.name}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="side-toggle" role="group" aria-label="Sens de l’ordre">
-                  <button
-                    type="button"
-                    className={side === 'ACHAT' ? 'buy on' : 'buy'}
-                    aria-pressed={side === 'ACHAT'}
-                    onClick={() => setSide('ACHAT')}
-                  >
-                    Acheter
-                  </button>
-                  <button
-                    type="button"
-                    className={side === 'VENTE' ? 'sell on' : 'sell'}
-                    aria-pressed={side === 'VENTE'}
-                    onClick={() => setSide('VENTE')}
-                  >
-                    Vendre
-                  </button>
-                </div>
-
-                <label className="field-label" htmlFor="order-type">
-                  Type d’ordre
-                </label>
-                <select
-                  id="order-type"
-                  className="select"
-                  value={orderType}
-                  onChange={(event) => setOrderType(event.target.value as OrderType)}
-                >
-                  <option value="MARCHÉ">Au marché : immédiat</option>
-                  <option value="LIMITE">Limite : prix maximum / minimum</option>
-                  <option value="STOP">Stop : se déclenche au seuil</option>
-                  <option value="STOP-LIMITE">Stop-limite : seuil puis limite</option>
-                </select>
-
-                <div className="segmented" role="group" aria-label="Taille de l’ordre">
-                  <button
-                    type="button"
-                    className={sizeMode === 'amount' ? 'on' : ''}
-                    aria-pressed={sizeMode === 'amount'}
-                    onClick={() => setSizeMode('amount')}
-                  >
-                    Montant (€)
-                  </button>
-                  <button
-                    type="button"
-                    className={sizeMode === 'qty' ? 'on' : ''}
-                    aria-pressed={sizeMode === 'qty'}
-                    onClick={() => setSizeMode('qty')}
-                  >
-                    Quantité
-                  </button>
-                </div>
-
-                <div className="form-grid">
-                  <div>
-                    {sizeMode === 'amount' ? (
-                      <>
-                        <div className="label-row">
-                          <label className="field-label" htmlFor="order-amount">
-                            Montant investi (marge)
-                          </label>
-                          <button
-                            type="button"
-                            className="link-btn"
-                            disabled={maxAmount <= 0}
-                            title="Maximum selon tes liquidités, le levier et les frais"
-                            onClick={() => setAmountText(String(maxAmount))}
-                          >
-                            Max
-                          </button>
-                        </div>
-                        <input
-                          id="order-amount"
-                          className="input"
-                          type="text"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          value={amountText}
-                          onChange={(event) => setAmountText(cleanDecimal(event.target.value))}
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <div className="label-row">
-                          <label className="field-label" htmlFor="order-quantity">
-                            Quantité
-                          </label>
-                          <button
-                            type="button"
-                            className="link-btn"
-                            disabled={maxQuantity <= 0}
-                            title={
-                              maxQuantity > 0
-                                ? `Maximum : ${numberFormat(maxQuantity)} (selon liquidités, levier et frais)`
-                                : 'Liquidités insuffisantes'
-                            }
-                            onClick={() => setQuantity(String(maxQuantity))}
-                          >
-                            Max
-                          </button>
-                        </div>
-                        <input
-                          id="order-quantity"
-                          className="input"
-                          type="number"
-                          min="0.001"
-                          step="1"
-                          value={quantity}
-                          onChange={(event) => setQuantity(event.target.value)}
-                        />
-                      </>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="field-label" htmlFor="order-leverage">
-                      Levier
-                    </label>
-                    <select
-                      id="order-leverage"
-                      className="select"
-                      value={leverage}
-                      onChange={(event) => setLeverage(event.target.value)}
-                    >
-                      {LEVERAGES.map((item) => (
-                        <option key={item} value={item}>
-                          {item}x
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {sizeMode === 'amount' && (
-                  <p className="hint">
-                    Exposition : <strong>{moneyEUR(exposureEUR)}</strong> (
-                    {numberFormat(quantityNumber)} titres). Une variation de 1 % du cours change ton
-                    résultat de <strong>{moneyEUR(exposureEUR / 100)}</strong>.
-                  </p>
-                )}
-
-                {liqMovePct !== null && (
-                  <div className="alert warn" role="alert">
-                    <strong>Levier {leverageNumber}x :</strong> une variation de{' '}
-                    <strong>{numberFormat(liqMovePct)} %</strong> contre ta position suffit à la
-                    liquider (marge restante &lt; {Math.round(LIQ_RATIO * 100)} %). L’écart
-                    achat/vente ({(SPREAD_RATE * 100).toFixed(2)} %) et les frais rapprochent encore
-                    ce seuil.
-                  </div>
-                )}
-
-                {(orderType === 'LIMITE' || orderType === 'STOP-LIMITE') && (
-                  <>
-                    <label className="field-label" htmlFor="order-limit">
-                      Prix limite (USD)
-                    </label>
-                    <input
-                      id="order-limit"
-                      className="input"
-                      type="text"
-                      inputMode="decimal"
-                      autoComplete="off"
-                      value={limitPrice}
-                      onChange={(event) => setLimitPrice(cleanDecimal(event.target.value))}
-                    />
-                  </>
-                )}
-
-                {(orderType === 'STOP' || orderType === 'STOP-LIMITE') && (
-                  <>
-                    <label className="field-label" htmlFor="order-stop">
-                      Prix de déclenchement (USD)
-                    </label>
-                    <input
-                      id="order-stop"
-                      className="input"
-                      type="text"
-                      inputMode="decimal"
-                      autoComplete="off"
-                      value={stopPrice}
-                      onChange={(event) => setStopPrice(cleanDecimal(event.target.value))}
-                    />
-                  </>
-                )}
-
-                <div className="form-grid">
-                  <div>
-                    <label className="field-label" htmlFor="order-sl">
-                      Stop-loss (option)
-                    </label>
-                    <input
-                      id="order-sl"
-                      className="input"
-                      type="text"
-                      inputMode="decimal"
-                      autoComplete="off"
-                      value={stopLossText}
-                      onChange={(event) => setStopLossText(cleanDecimal(event.target.value))}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="order-tp">
-                      Take-profit (option)
-                    </label>
-                    <input
-                      id="order-tp"
-                      className="input"
-                      type="text"
-                      inputMode="decimal"
-                      autoComplete="off"
-                      value={takeProfitText}
-                      onChange={(event) => setTakeProfitText(cleanDecimal(event.target.value))}
-                    />
-                  </div>
-                </div>
-
-                <label className="field-label" htmlFor="order-trail">
-                  Stop suiveur en % (option)
-                </label>
-                <input
-                  id="order-trail"
-                  className="input"
-                  type="text"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="ex. 5 : le stop reste 5 % sous le plus haut"
-                  value={trailingText}
-                  onChange={(event) => setTrailingText(cleanDecimal(event.target.value))}
-                />
-                <p className="muted">
-                  Le stop monte avec le cours (ou descend si tu es en vente à découvert) et ne recule
-                  jamais.
-                </p>
-
-                <div className="preview">
-                  <div>
-                    <span>Cours de référence</span>
-                    <strong>{moneyUSD(refPrice)}</strong>
-                  </div>
-                  <div>
-                    <span>Prix d’exécution estimé</span>
-                    <strong>{moneyUSD(estimatedPrice)}</strong>
-                  </div>
-                  <div>
-                    <span>Montant de l’ordre (exposition)</span>
-                    <strong>{previewNotional > 0 ? moneyEUR(previewNotional) : '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Marge requise</span>
-                    <strong>{previewMargin > 0 ? moneyEUR(previewMargin) : '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Frais estimés</span>
-                    <strong>{previewFee > 0 ? moneyEUR(previewFee) : '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Liquidation estimée</span>
-                    <strong>{moneyUSD(liquidationPrice)}</strong>
-                  </div>
-                  <div>
-                    <span>Liquidités disponibles</span>
-                    <strong>{moneyEUR(portfolio.cashEUR)}</strong>
-                  </div>
-                </div>
-
-                {existingPosition && closingQty > 0 && (
-                  <p className="hint">
-                    Cet ordre {openingQty > EPS ? 'clôture puis inverse' : 'réduit ou clôture'} ta position{' '}
-                    {existingPosition.quantity > 0 ? 'longue' : 'vendeuse'} de{' '}
-                    {numberFormat(Math.abs(existingPosition.quantity))} titres.
-                  </p>
-                )}
-
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={settings.afterHours}
-                    onChange={(event) => setSettings({ afterHours: event.target.checked })}
-                  />
-                  <span>Autoriser l’exécution hors séance</span>
-                </label>
-
-                <button
-                  type="button"
-                  className={`btn-submit ${side === 'VENTE' ? 'sell' : ''} ${awaitingConfirmation ? 'confirm' : ''}`}
-                  onClick={submitOrder}
-                >
-                  {awaitingConfirmation
-                    ? `Confirmer ${side === 'ACHAT' ? 'l’achat' : 'la vente'}`
-                    : `Vérifier ${side === 'ACHAT' ? 'l’achat' : 'la vente'}`}
-                </button>
-              </div>
+              {renderOrderForm(false)}
 
               <div className="stack">
                 <div className="panel pad">
@@ -3490,6 +3659,100 @@ function App() {
                     {historyOrders.length === 0 && <div className="empty">Aucun ordre enregistré.</div>}
                   </div>
                 </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ===================== CLASSEMENT ===================== */}
+        {activeTab === 'classement' && (
+          <section className="stack">
+            <div className="page-head">
+              <div>
+                <h1>Classement</h1>
+                <p className="page-sub">
+                  {lbPeriod === 'month'
+                    ? 'Gains depuis le début du mois (heure de Paris).'
+                    : 'Valeur nette totale, tous les temps.'}{' '}
+                  Les comptes qui ont exécuté un ordre hors séance sont exclus.
+                </p>
+              </div>
+
+              <div className="segmented" role="group" aria-label="Période du classement">
+                <button
+                  type="button"
+                  className={lbPeriod === 'month' ? 'on' : ''}
+                  aria-pressed={lbPeriod === 'month'}
+                  onClick={() => setLbPeriod('month')}
+                >
+                  Ce mois-ci
+                </button>
+                <button
+                  type="button"
+                  className={lbPeriod === 'all' ? 'on' : ''}
+                  aria-pressed={lbPeriod === 'all'}
+                  onClick={() => setLbPeriod('all')}
+                >
+                  Tous les temps
+                </button>
+              </div>
+            </div>
+
+            {lbError && <div className="alert error">{lbError}</div>}
+
+            {lb?.me && (
+              <div className="alert warn">
+                Ta place : {lb.me.rank ? `#${lb.me.rank}` : 'non classé'}
+                {lb.me.hidden ? ' (profil masqué)' : ''}
+                {lb.me.tainted ? ' (exclu : ordre exécuté hors séance — réinitialise ton portefeuille)' : ''}
+                {' · '}
+                {lbPeriod === 'month' ? moneyEUR(lb.me.gainMonth) : moneyEUR(lb.me.equity)}
+              </div>
+            )}
+
+            <div className="panel pad">
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Pseudo</th>
+                      <th className="num">Valeur nette</th>
+                      <th className="num">{lbPeriod === 'month' ? 'Gain du mois' : 'Gain total'}</th>
+                      <th className="num">Trades</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {(lb?.entries ?? []).map((row) => {
+                      const gain = lbPeriod === 'month' ? row.gainMonth : row.gainAll;
+
+                      return (
+                        <tr key={row.pseudo} className={row.pseudo === session.pseudo ? 'lb-me' : ''}>
+                          <td>
+                            <span className={`rank-badge ${row.rank <= 3 ? 'top' : ''}`}>{row.rank}</span>
+                          </td>
+                          <td>
+                            <strong>{row.pseudo}</strong>
+                          </td>
+                          <td className="num">{moneyEUR(row.equity)}</td>
+                          <td className={`num ${signClass(gain)}`}>
+                            {moneyEUR(gain)}
+                            {lbPeriod === 'month' && (
+                              <small className="cell-sub">{percentFormat(row.gainMonthPct)}</small>
+                            )}
+                          </td>
+                          <td className="num">{row.trades}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+
+                {lb && lb.entries.length === 0 && (
+                  <div className="empty">Personne n’est encore classé.</div>
+                )}
+                {!lb && !lbError && <div className="empty">Chargement…</div>}
               </div>
             </div>
           </section>

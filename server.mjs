@@ -2,25 +2,32 @@
    TRADING STATION : SERVEUR
    - cours Alpaca récupérés UNE fois par le serveur, puis servis
      depuis un cache (le nombre de visiteurs n'affecte pas le quota)
-   - comptes par pseudo (PIN facultatif), sauvegardés dans ./data
-   - moteur d'ordres exécuté côté serveur : ton portefeuille évolue
-     même quand ton navigateur est fermé
-   - stop suiveur (trailing stop)
+   - comptes par pseudo (PIN facultatif) : fichiers ./data ou, si
+     DATABASE_URL est défini, base PostgreSQL (survit aux redémarrages)
+   - moteur d'ordres exécuté côté serveur
+   - taux EUR/USD récupéré automatiquement (BCE), non modifiable
+   - classement (ce mois-ci / tous les temps)
 
    .env :
      ALPACA_API_KEY=...
      ALPACA_SECRET_KEY=...
-     ALPACA_MODE=delayed        # delayed (défaut) | iex | realtime
-     ALPACA_DELAY_MINUTES=16    # seulement pour delayed
+     ALPACA_MODE=hybrid         # hybrid (défaut) | delayed | iex | realtime
+     ALPACA_DELAY_MINUTES=16    # retard de l'historique SIP (plan gratuit)
      PORT=3001
      CORS_ORIGIN=http://localhost:5173
+     DATA_DIR=./data            # dossier des comptes (mode fichiers)
+     DATABASE_URL=...           # facultatif : PostgreSQL (npm i pg)
+     DATABASE_SSL=true          # false pour une base locale sans SSL
+     ALLOW_AFTER_HOURS=true     # false : interdit l'exécution hors séance
+     FMP_API_KEY=...            # facultatif : niveaux réels des indices
+     FX_FALLBACK=0.89           # taux USD→EUR si la BCE est injoignable
 
    Modes :
-     delayed  → flux SIP consolidé (chiffres identiques aux sites officiels),
-                avec ~15 min de retard : c'est la limite du plan gratuit.
-     iex      → temps réel, mais seulement les échanges d'IEX
-                (variations % parfois fausses).
-     realtime → SIP temps réel : nécessite l'abonnement payant d'Alpaca.
+     hybrid   → prix = dernière transaction IEX en direct (gratuit),
+                clôtures de référence = SIP consolidé (> 15 min).
+     delayed  → tout en SIP consolidé avec ~16 min de retard.
+     iex      → temps réel IEX uniquement.
+     realtime → SIP temps réel (abonnement payant).
    ========================================================= */
 
 import express from 'express';
@@ -28,31 +35,40 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
-const MODE = ['delayed', 'iex', 'realtime'].includes(process.env.ALPACA_MODE)
+const MODE = ['hybrid', 'delayed', 'iex', 'realtime'].includes(process.env.ALPACA_MODE)
   ? process.env.ALPACA_MODE
-  : 'delayed';
-const FEED = MODE === 'iex' ? 'iex' : 'sip';
+  : 'hybrid';
+const FEED = MODE === 'iex' ? 'iex' : 'sip'; // historique et références
 const DELAY_MINUTES = Number(
-  process.env.ALPACA_DELAY_MINUTES ?? (MODE === 'delayed' ? 16 : 0),
+  process.env.ALPACA_DELAY_MINUTES ?? (MODE === 'delayed' || MODE === 'hybrid' ? 16 : 0),
 );
+// Retard des PRIX affichés : nul en hybrid (prix IEX en direct)
+const PRICE_DELAY_MINUTES = MODE === 'delayed' ? DELAY_MINUTES : 0;
 
-const POLL_OPEN_MS = MODE === 'delayed' ? 15_000 : 1_000;
-const POLL_CLOSED_MS = MODE === 'delayed' ? 60_000 : 10_000;
+const POLL_OPEN_MS = MODE === 'delayed' ? 15_000 : MODE === 'hybrid' ? 2_000 : 1_000;
+const POLL_CLOSED_MS = MODE === 'delayed' || MODE === 'hybrid' ? 60_000 : 10_000;
 const POLL_MAX_BACKOFF_MS = 30_000;
 const QUOTE_MAX_AGE_MS = 180_000; // le moteur ignore les cours plus vieux
 
+const ALLOW_AFTER_HOURS = process.env.ALLOW_AFTER_HOURS !== 'false';
+const FX_FALLBACK = Number(process.env.FX_FALLBACK) > 0 ? Number(process.env.FX_FALLBACK) : 0.89;
+
+app.set('trust proxy', 1);
 app.use(
   cors({
     origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').split(','),
@@ -93,6 +109,29 @@ const INTRADAY = ['5min', '15min', '1h'];
 
 const bad = (res, message, status = 400) => res.status(status).json({ error: message });
 
+/** Réponse JSON, compressée en gzip quand le navigateur l'accepte. */
+function sendJson(req, res, body, status = 200) {
+  const json = JSON.stringify(body);
+
+  res.status(status).type('application/json');
+  res.set('Cache-Control', 'no-store');
+
+  if (json.length > 1024 && /\bgzip\b/.test(req.get('accept-encoding') || '')) {
+    zlib.gzip(json, (error, buffer) => {
+      if (error) {
+        res.send(json);
+        return;
+      }
+      res.set('Content-Encoding', 'gzip');
+      res.set('Vary', 'Accept-Encoding');
+      res.send(buffer);
+    });
+    return;
+  }
+
+  res.send(json);
+}
+
 const eurFmt = new Intl.NumberFormat('fr-FR', {
   style: 'currency',
   currency: 'EUR',
@@ -113,6 +152,18 @@ const nyClock = new Intl.DateTimeFormat('en-US', {
   minute: 'numeric',
   hour12: false,
 });
+const parisParts = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Europe/Paris',
+  year: 'numeric',
+  month: '2-digit',
+});
+
+/** Clé du mois courant, heure de Paris (« 2026-12 »). */
+function monthKey(now) {
+  const parts = parisParts.formatToParts(new Date(now));
+  const get = (type) => parts.find((part) => part.type === type)?.value;
+  return `${get('year')}-${get('month')}`;
+}
 
 function nyParts(date) {
   const parts = nyClock.formatToParts(date);
@@ -146,6 +197,43 @@ function newId() {
 }
 
 /* ---------------------------------------------------------
+   CHANGE EUR/USD : automatique (BCE), jamais saisi par les joueurs
+   Cours de référence publié vers 16h00 (Paris) chaque jour ouvré.
+   --------------------------------------------------------- */
+
+const fxState = { usdEur: FX_FALLBACK, date: null, source: 'valeur par défaut', at: 0 };
+const currentFx = () => fxState.usdEur;
+
+async function refreshFx() {
+  try {
+    const response = await fetch('https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml', {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`BCE : erreur ${response.status}`);
+
+    const xml = await response.text();
+    const match =
+      xml.match(/<Cube[^>]*currency=['"]USD['"][^>]*rate=['"]([0-9.]+)['"]/i) ||
+      xml.match(/<Cube[^>]*rate=['"]([0-9.]+)['"][^>]*currency=['"]USD['"]/i);
+    const day = xml.match(/<Cube[^>]*time=['"](\d{4}-\d{2}-\d{2})['"]/i)?.[1] ?? null;
+
+    const usdPerEur = match ? Number(match[1]) : Number.NaN;
+    const rate = 1 / usdPerEur;
+
+    // Garde-fou : un taux aberrant est ignoré.
+    if (!(usdPerEur > 0) || !(rate > 0.4 && rate < 2.5)) throw new Error('taux BCE illisible');
+
+    fxState.usdEur = rate;
+    fxState.date = day;
+    fxState.source = 'BCE';
+    fxState.at = Date.now();
+    console.log(`Change USD→EUR (BCE${day ? `, ${day}` : ''}) : 1 $ = ${rate.toFixed(4)} €`);
+  } catch (error) {
+    console.warn('Taux de change non rafraîchi :', error.message);
+  }
+}
+
+/* ---------------------------------------------------------
    ALPACA : APPELS
    --------------------------------------------------------- */
 
@@ -165,7 +253,7 @@ async function alpacaGet(url) {
     throw error;
   }
 
-  const response = await fetch(url, { headers });
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
@@ -210,8 +298,6 @@ async function fetchBarsMulti(symbols, timeframe, start, end) {
 
 /* ---------------------------------------------------------
    COURS : CACHE PARTAGÉ
-   Un seul poller pour tout le serveur. Les navigateurs lisent
-   ce cache : 1 ou 100 visiteurs consomment le même quota.
    --------------------------------------------------------- */
 
 const quoteCache = new Map(); // symbol -> { price, time, prevClose, open, high, low, volume, at }
@@ -329,14 +415,240 @@ async function pollSnapshots() {
   }
 }
 
+/* ----- Mode « hybrid » : prix IEX en direct + clôtures SIP de référence ----- */
+
+const dailyRefs = new Map(); // symbol -> { price, prevClose, open, high, low, volume }
+let refsKey = '';
+let refsAt = 0;
+
+function sessionState(now) {
+  const { weekday, minutes } = nyParts(new Date(now));
+  const weekdayNow = weekday !== 'Sat' && weekday !== 'Sun';
+  // La clôture officielle n'est lisible qu'après 16h00 + retard SIP.
+  const settled = 960 + DELAY_MINUTES + 1;
+
+  if (weekdayNow && minutes >= 570 && minutes < settled) return 'live';
+  if (weekdayNow && minutes >= settled) return 'after';
+  return 'closed';
+}
+
+async function refreshDailyRefs(now, state) {
+  const end = new Date(now - DELAY_MINUTES * 60_000);
+  const start = new Date(end.getTime() - 14 * 86_400_000);
+  const daily = await fetchBarsMulti(SYMBOLS, '1Day', start, end);
+  const today = nyDay.format(new Date(now));
+
+  for (const symbol of SYMBOLS) {
+    const bars = (daily[symbol] ?? []).map((bar) => ({ ...bar, day: bar.t.slice(0, 10) }));
+
+    // Séances terminées : la barre du jour n'est complète qu'après la clôture.
+    const done = bars.filter(
+      (bar) => bar.day < today || (state === 'after' && bar.day === today),
+    );
+    if (done.length === 0) continue;
+
+    const last = done[done.length - 1];
+    const before = done[done.length - 2];
+    const todayBar = bars.find((bar) => bar.day === today);
+
+    if (state === 'live') {
+      dailyRefs.set(symbol, {
+        price: Number(last.c),
+        prevClose: Number(last.c),
+        open: todayBar ? Number(todayBar.o) : undefined,
+        high: todayBar ? Number(todayBar.h) : undefined,
+        low: todayBar ? Number(todayBar.l) : undefined,
+        volume: todayBar ? Number(todayBar.v) : undefined,
+      });
+    } else {
+      dailyRefs.set(symbol, {
+        price: Number(last.c),
+        prevClose: before ? Number(before.c) : null,
+        open: Number(last.o),
+        high: Number(last.h),
+        low: Number(last.l),
+        volume: Number(last.v),
+      });
+    }
+  }
+}
+
+async function ensureDailyRefs(now, state) {
+  const key = `${state}|${nyDay.format(new Date(now))}`;
+  const ttl = state === 'live' ? 5 * 60_000 : 30 * 60_000;
+
+  if (key === refsKey && now - refsAt < ttl) return;
+
+  try {
+    await refreshDailyRefs(now, state);
+    refsKey = key;
+    refsAt = now;
+  } catch (error) {
+    if (dailyRefs.size === 0) throw error;
+    console.warn('Références SIP non rafraîchies :', error.message);
+    refsKey = key;
+    refsAt = now - ttl + 30_000; // nouvel essai dans 30 s
+  }
+}
+
+async function pollHybrid() {
+  const now = Date.now();
+  const state = sessionState(now);
+
+  await ensureDailyRefs(now, state);
+
+  let snaps = {};
+
+  if (state === 'live') {
+    const url = new URL('https://data.alpaca.markets/v2/stocks/snapshots');
+    url.searchParams.set('symbols', SYMBOLS.join(','));
+    url.searchParams.set('feed', 'iex');
+
+    const raw = await alpacaGet(url);
+    snaps = raw.snapshots ?? raw;
+  }
+
+  for (const symbol of SYMBOLS) {
+    const ref = dailyRefs.get(symbol);
+    if (!ref) continue;
+
+    const trade = snaps[symbol]?.latestTrade;
+    const last = Number(trade?.p);
+    const price = state === 'live' && Number.isFinite(last) && last > 0 ? last : ref.price;
+
+    setQuote(symbol, {
+      price,
+      time: trade?.t ?? null,
+      prevClose: ref.prevClose,
+      open: ref.open,
+      high: ref.high,
+      low: ref.low,
+      volume: ref.volume,
+    });
+  }
+}
+
+/* ---------------------------------------------------------
+   INDICES : niveau = cours de l'ETF × facteur
+   Facteur recalibré une fois par jour avec la clôture officielle de
+   l'indice (FMP, plan gratuit) ÷ la clôture de l'ETF le même jour.
+   --------------------------------------------------------- */
+
+const FMP_KEY = process.env.FMP_API_KEY || '';
+
+const INDEX_ETFS = {
+  SPY: { fmp: '^GSPC', fallback: 10 },
+  DIA: { fmp: '^DJI', fallback: 100 },
+  IWM: { fmp: '^RUT', fallback: 10 },
+  QQQ: { fmp: '^NDX', fallback: 41 },
+};
+
+const indexFactors = {}; // etf -> { factor, day }
+let indexNextTry = 0;
+
+async function fmpCloses(symbol) {
+  const url = new URL('https://financialmodelingprep.com/stable/historical-price-eod/light');
+  url.searchParams.set('symbol', symbol);
+  url.searchParams.set('apikey', FMP_KEY);
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok || !Array.isArray(data)) {
+    throw new Error(`FMP ${symbol} : erreur ${response.status}`);
+  }
+
+  const closes = new Map();
+
+  for (const row of data) {
+    const price = Number(row?.price);
+    if (typeof row?.date === 'string' && price > 0) closes.set(row.date.slice(0, 10), price);
+  }
+
+  return closes;
+}
+
+async function calibrateIndexFactors(now) {
+  if (!FMP_KEY || now < indexNextTry) return;
+
+  indexNextTry = now + 2 * 3600_000; // en cas d'échec : nouvel essai dans 2 h
+
+  const today = nyDay.format(new Date(now));
+  const end = new Date(now - DELAY_MINUTES * 60_000);
+  const start = new Date(end.getTime() - 14 * 86_400_000);
+  const etfBars = await fetchBarsMulti(Object.keys(INDEX_ETFS), '1Day', start, end);
+
+  let ok = 0;
+
+  for (const [etf, cfg] of Object.entries(INDEX_ETFS)) {
+    try {
+      const indexCloses = await fmpCloses(cfg.fmp);
+      const etfCloses = new Map(
+        (etfBars[etf] ?? []).map((bar) => [bar.t.slice(0, 10), Number(bar.c)]),
+      );
+
+      // Dernière séance terminée présente dans les deux sources.
+      const day = [...indexCloses.keys()]
+        .filter((d) => d < today && etfCloses.has(d))
+        .sort()
+        .pop();
+      if (!day) continue;
+
+      const factor = indexCloses.get(day) / etfCloses.get(day);
+
+      // Garde-fou : un facteur très éloigné de la valeur attendue est rejeté.
+      if (!(factor > 0) || Math.abs(factor / cfg.fallback - 1) > 0.1) {
+        console.warn(`Facteur ${etf} rejeté : ${factor}`);
+        continue;
+      }
+
+      indexFactors[etf] = { factor, day };
+      ok += 1;
+    } catch (error) {
+      console.warn('Calibration des indices :', error.message);
+    }
+  }
+
+  if (ok > 0) indexNextTry = now + 6 * 3600_000;
+}
+
+function indexFactorsPayload() {
+  const out = {};
+
+  for (const [etf, cfg] of Object.entries(INDEX_ETFS)) {
+    const calibrated = indexFactors[etf];
+    out[etf] = {
+      factor: calibrated?.factor ?? cfg.fallback,
+      exact: Boolean(calibrated),
+      day: calibrated?.day ?? null,
+    };
+  }
+
+  return out;
+}
+
+/* ---------------------------------------------------------
+   BOUCLE DE COURS
+   --------------------------------------------------------- */
+
 let pollBackoff = 0;
 
 async function pollLoop() {
   const started = Date.now();
 
   try {
-    if (MODE === 'delayed') await pollDelayed();
-    else await pollSnapshots();
+    if (MODE === 'delayed') {
+      await pollDelayed();
+    } else if (MODE === 'hybrid') {
+      try {
+        await pollHybrid();
+      } catch (error) {
+        console.warn('Mode hybrid indisponible, repli sur le flux différé :', error.message);
+        await pollDelayed();
+      }
+    } else {
+      await pollSnapshots();
+    }
 
     quoteStatus.ok = true;
     quoteStatus.error = null;
@@ -345,6 +657,10 @@ async function pollLoop() {
     pollBackoff = 0;
 
     runEngine();
+
+    void calibrateIndexFactors(Date.now()).catch((error) =>
+      console.warn('Calibration des indices :', error.message),
+    );
   } catch (error) {
     quoteStatus.ok = false;
     quoteStatus.error = error.message;
@@ -384,8 +700,7 @@ async function buildHistory(symbol, interval) {
   baseUrl.searchParams.set('limit', '10000');
   baseUrl.searchParams.set('sort', 'asc');
   baseUrl.searchParams.set('feed', FEED);
-  // « split » : comme TradingView par défaut. « all » ajoutait les dividendes
-  // et décalait les anciens cours par rapport aux autres sites.
+  // « split » : comme TradingView par défaut.
   baseUrl.searchParams.set('adjustment', 'split');
 
   const allBars = [];
@@ -432,7 +747,7 @@ async function buildHistory(symbol, interval) {
     candles,
     count: candles.length,
     pages,
-    serverVersion: 'station-2',
+    serverVersion: 'station-3',
     source: `Alpaca ${FEED.toUpperCase()}${DELAY_MINUTES ? ` (retard ${DELAY_MINUTES} min)` : ''}`,
   };
 }
@@ -468,7 +783,7 @@ app.get('/api/history', async (req, res) => {
     if (!/^[A-Z0-9._-]{1,20}$/.test(symbol)) return bad(res, 'Symbole invalide.');
     if (!INTERVALS[interval]) return bad(res, 'Intervalle invalide.');
 
-    res.json(await loadHistory(symbol, interval));
+    sendJson(req, res, await loadHistory(symbol, interval));
   } catch (error) {
     console.error('Erreur historique :', error.message);
     bad(res, error.message || 'Erreur interne du serveur.', error.status === 429 ? 429 : 502);
@@ -518,12 +833,13 @@ app.get('/api/snapshots', (req, res) => {
     };
   }
 
-  res.set('Cache-Control', 'no-store');
-  res.json({
+  sendJson(req, res, {
     feed: FEED,
     mode: MODE,
-    delayMinutes: DELAY_MINUTES,
+    delayMinutes: PRICE_DELAY_MINUTES,
     updatedAt: quoteStatus.updatedAt,
+    usdEur: fxState.usdEur,
+    indexFactors: indexFactorsPayload(),
     snapshots,
   });
 });
@@ -533,22 +849,29 @@ app.get('/api/status', (_req, res) => {
   res.json({
     mode: MODE,
     feed: FEED,
-    delayMinutes: DELAY_MINUTES,
+    delayMinutes: PRICE_DELAY_MINUTES,
     market: getMarketStatus(Date.now()),
     quotes: quoteCache.size,
     quotesOk: quoteStatus.ok,
     quotesError: quoteStatus.error,
     updatedAt: quoteStatus.updatedAt,
     accounts: accounts.size,
+    storage: pool ? 'postgresql' : 'fichiers',
+    fx: { usdEur: fxState.usdEur, source: fxState.source, date: fxState.date },
   });
 });
 
+// Réponse minimale pour un service de surveillance (évite la mise en veille de l'hébergeur).
+app.get('/healthz', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true });
+});
+
 /* =========================================================
-   MOTEUR DU PORTEFEUILLE (même logique que l'ancien App.tsx)
+   MOTEUR DU PORTEFEUILLE
    ========================================================= */
 
 const STARTING_CASH = 100000;
-const DEFAULT_USD_EUR = 0.92;
 const LEVERAGES = [1, 2, 5, 10, 20, 50, 100, 200, 300, 500];
 const ORDER_TYPES = ['MARCHÉ', 'LIMITE', 'STOP', 'STOP-LIMITE'];
 
@@ -598,9 +921,14 @@ function emptyPortfolio() {
   };
 }
 
+const executedIds = (portfolio) =>
+  new Set(portfolio.orders.filter((order) => order.status === 'EXÉCUTÉ').map((order) => order.id));
+
 /**
  * Exécute un ordre au prix donné : ouverture, renforcement, réduction,
  * clôture et retournement (long ↔ short). Frais prélevés sur les liquidités.
+ * Protection contre le solde négatif : une perte ne dépasse jamais la marge
+ * de la partie clôturée.
  */
 function applyFill(portfolio, orderId, fillUSD, fx, now, reason) {
   const order = portfolio.orders.find((item) => item.id === orderId);
@@ -638,8 +966,9 @@ function applyFill(portfolio, orderId, fillUSD, fx, now, reason) {
     const absQty = Math.abs(existing.quantity);
     const fraction = closingQty / absQty;
     const releasedMargin = existing.marginEUR * fraction;
-    const pnl =
-      (fillEUR - existing.averagePriceEUR) * closingQty * Math.sign(existing.quantity);
+
+    let pnl = (fillEUR - existing.averagePriceEUR) * closingQty * Math.sign(existing.quantity);
+    if (pnl < -releasedMargin) pnl = -releasedMargin; // pas de solde négatif
 
     cash += releasedMargin + pnl;
     realized += pnl;
@@ -801,7 +1130,8 @@ function processPortfolio(input, quotes, fx, canTrade, now) {
     if (elapsed >= FINANCING_STEP_MS) {
       const borrowed =
         Math.abs(next.quantity) * next.lastPriceUSD * fx * (1 - 1 / next.leverage);
-      const cost = borrowed * FINANCING_RATE * (elapsed / YEAR_MS);
+      // Le financement ne peut pas rendre les liquidités négatives.
+      const cost = Math.min(borrowed * FINANCING_RATE * (elapsed / YEAR_MS), Math.max(cash, 0));
 
       next = { ...next, financedAt: now };
 
@@ -951,6 +1281,77 @@ function processPortfolio(input, quotes, fx, canTrade, now) {
 }
 
 /* =========================================================
+   STOCKAGE : fichiers (défaut) ou PostgreSQL (DATABASE_URL)
+   ========================================================= */
+
+let pool = null;
+
+async function initStorage() {
+  if (!process.env.DATABASE_URL) return;
+
+  let pg;
+
+  try {
+    pg = (await import('pg')).default;
+  } catch {
+    console.error('DATABASE_URL est défini mais le module « pg » est absent : lance « npm i pg ».');
+    process.exit(1);
+  }
+
+  pool = new pg.Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false },
+    max: 4,
+  });
+
+  await pool.query(
+    `CREATE TABLE IF NOT EXISTS accounts (
+       pseudo TEXT PRIMARY KEY,
+       data JSONB NOT NULL,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+  );
+}
+
+async function storeLoadAll() {
+  if (pool) {
+    const { rows } = await pool.query('SELECT data FROM accounts');
+    return rows.map((row) => row.data);
+  }
+
+  const list = [];
+
+  for (const file of fs.readdirSync(DATA_DIR)) {
+    if (!file.endsWith('.json')) continue;
+
+    try {
+      list.push(JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')));
+    } catch (error) {
+      console.warn(`Compte illisible (${file}) :`, error.message);
+    }
+  }
+
+  return list;
+}
+
+async function storeSave(account) {
+  if (pool) {
+    await pool.query(
+      `INSERT INTO accounts (pseudo, data, updated_at) VALUES ($1, $2, now())
+       ON CONFLICT (pseudo) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+      [account.pseudo, JSON.stringify(account)],
+    );
+    return;
+  }
+
+  const file = path.join(DATA_DIR, `${account.pseudo}.json`);
+  const tmp = `${file}.tmp`;
+
+  fs.writeFileSync(tmp, JSON.stringify(account));
+  fs.renameSync(tmp, file);
+}
+
+/* =========================================================
    COMPTES
    ========================================================= */
 
@@ -977,6 +1378,46 @@ function checkPin(account, pin) {
   return expected.length === given.length && crypto.timingSafeEqual(expected, given);
 }
 
+/* ----- Protection contre les essais de PIN en série ----- */
+
+const PIN_MAX_FAILURES = 8;
+const PIN_WINDOW_MS = 15 * 60_000;
+const PIN_LOCK_MS = 15 * 60_000;
+const pinFailures = new Map(); // pseudo -> { count, first, lockedUntil }
+
+function pinLockMinutes(pseudo) {
+  const entry = pinFailures.get(pseudo);
+  if (!entry || !entry.lockedUntil || entry.lockedUntil <= Date.now()) return 0;
+  return Math.ceil((entry.lockedUntil - Date.now()) / 60_000);
+}
+
+function registerPinFailure(pseudo) {
+  const now = Date.now();
+  let entry = pinFailures.get(pseudo);
+
+  if (!entry || now - entry.first > PIN_WINDOW_MS) {
+    entry = { count: 0, first: now, lockedUntil: 0 };
+  }
+
+  entry.count += 1;
+  if (entry.count >= PIN_MAX_FAILURES) {
+    entry.lockedUntil = now + PIN_LOCK_MS;
+    entry.count = 0;
+    entry.first = now;
+  }
+
+  pinFailures.set(pseudo, entry);
+}
+
+const clearPinFailures = (pseudo) => pinFailures.delete(pseudo);
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [pseudo, entry] of pinFailures) {
+    if (now - entry.first > PIN_WINDOW_MS && entry.lockedUntil <= now) pinFailures.delete(pseudo);
+  }
+}, 10 * 60_000).unref();
+
 function freshAccount(pseudo, pin) {
   const account = {
     pseudo,
@@ -984,10 +1425,12 @@ function freshAccount(pseudo, pin) {
     portfolio: emptyPortfolio(),
     favorites: ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'QQQ'],
     levels: {},
-    usdEur: String(DEFAULT_USD_EUR),
-    settings: { afterHours: false },
+    settings: { afterHours: false, showInRanking: true },
     equity: [],
     notices: [],
+    monthStart: null, // { key, equity } : valeur nette au début du mois
+    peakEquity: STARTING_CASH,
+    tainted: false, // vrai si un ordre a été exécuté hors séance
   };
 
   if (pin) {
@@ -998,70 +1441,76 @@ function freshAccount(pseudo, pin) {
   return account;
 }
 
-function saveAccount(account) {
-  const file = path.join(DATA_DIR, `${account.pseudo}.json`);
-  const tmp = `${file}.tmp`;
+let flushing = false;
 
-  fs.writeFileSync(tmp, JSON.stringify(account));
-  fs.renameSync(tmp, file);
-}
+async function flushDirty() {
+  if (flushing) return;
+  flushing = true;
 
-function flushDirty() {
-  for (const pseudo of dirty) {
-    const account = accounts.get(pseudo);
+  try {
+    for (const pseudo of [...dirty]) {
+      const account = accounts.get(pseudo);
+      dirty.delete(pseudo);
+      if (!account) continue;
 
-    try {
-      if (account) saveAccount(account);
-    } catch (error) {
-      console.error(`Sauvegarde impossible pour ${pseudo} :`, error.message);
-      continue;
+      try {
+        await storeSave(account);
+      } catch (error) {
+        console.error(`Sauvegarde impossible pour ${pseudo} :`, error.message);
+        dirty.add(pseudo);
+      }
     }
-
-    dirty.delete(pseudo);
+  } finally {
+    flushing = false;
   }
 }
 
-function loadAccounts() {
-  for (const file of fs.readdirSync(DATA_DIR)) {
-    if (!file.endsWith('.json')) continue;
+async function loadAccounts() {
+  for (const raw of await storeLoadAll()) {
+    const pseudo = normalizePseudo(raw?.pseudo);
+    if (!pseudo || !raw.portfolio) continue;
 
-    try {
-      const account = JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8'));
-      const pseudo = normalizePseudo(account.pseudo);
+    const base = freshAccount(pseudo);
 
-      if (!pseudo || !account.portfolio) continue;
-
-      accounts.set(pseudo, {
-        ...freshAccount(pseudo),
-        ...account,
-        pseudo,
-        equity: Array.isArray(account.equity) ? account.equity : [],
-        notices: Array.isArray(account.notices) ? account.notices : [],
-        settings: { afterHours: Boolean(account.settings?.afterHours) },
-      });
-    } catch (error) {
-      console.warn(`Compte illisible (${file}) :`, error.message);
-    }
+    accounts.set(pseudo, {
+      ...base,
+      ...raw,
+      pseudo,
+      equity: Array.isArray(raw.equity) ? raw.equity : [],
+      notices: Array.isArray(raw.notices) ? raw.notices : [],
+      settings: {
+        afterHours: Boolean(raw.settings?.afterHours),
+        showInRanking: raw.settings?.showInRanking !== false,
+      },
+      tainted: Boolean(raw.tainted),
+      peakEquity: Number.isFinite(raw.peakEquity) ? raw.peakEquity : STARTING_CASH,
+    });
   }
 }
 
-function publicState(account) {
-  return {
+function publicState(account, withEquity = false) {
+  const state = {
     pseudo: account.pseudo,
     createdAt: account.createdAt,
     pinProtected: Boolean(account.pin),
     portfolio: account.portfolio,
     favorites: account.favorites,
     levels: account.levels,
-    usdEur: account.usdEur,
+    usdEur: String(fxState.usdEur),
+    fx: { usdEur: fxState.usdEur, source: fxState.source, date: fxState.date },
     settings: account.settings,
-    equity: account.equity,
+    tainted: account.tainted,
+    allowAfterHours: ALLOW_AFTER_HOURS,
     notices: account.notices,
     serverTime: Date.now(),
     market: getMarketStatus(Date.now()),
     mode: MODE,
-    delayMinutes: DELAY_MINUTES,
+    delayMinutes: PRICE_DELAY_MINUTES,
   };
+
+  if (withEquity) state.equity = account.equity;
+
+  return state;
 }
 
 function engineQuotes() {
@@ -1082,27 +1531,58 @@ function addNotices(account, list, now) {
   account.notices = [...account.notices, ...entries].slice(-MAX_NOTICES);
 }
 
+/** Marque le compte s'il a exécuté un ordre alors que la séance était fermée. */
+function checkTaint(account, before, after, now) {
+  if (account.tainted || getMarketStatus(now).open) return;
+
+  const known = executedIds(before);
+
+  for (const id of executedIds(after)) {
+    if (!known.has(id)) {
+      account.tainted = true;
+      return;
+    }
+  }
+}
+
 /** Fait tourner le moteur pour un compte et enregistre les évènements. */
 function processAccount(account, now = Date.now()) {
-  const fx = Number(account.usdEur);
-  if (!(fx > 0)) return [];
+  const fx = currentFx();
 
   const before = account.portfolio;
-  const canTrade = getMarketStatus(now).open || account.settings.afterHours;
+  const canTrade =
+    getMarketStatus(now).open || (ALLOW_AFTER_HOURS && account.settings.afterHours);
   const result = processPortfolio(before, engineQuotes(), fx, canTrade, now);
 
   let changed = result.portfolio !== before;
   account.portfolio = result.portfolio;
+
+  checkTaint(account, before, result.portfolio, now);
 
   if (result.notices.length) {
     addNotices(account, result.notices, now);
     changed = true;
   }
 
-  const last = account.equity[account.equity.length - 1];
+  const equity = totalEquityOf(account.portfolio, fx);
+  const key = monthKey(now);
 
-  if (!last || now - last.t >= 60_000) {
-    account.equity.push({ t: now, v: totalEquityOf(account.portfolio, fx) });
+  if (!account.monthStart || account.monthStart.key !== key) {
+    account.monthStart = { key, equity };
+    changed = true;
+  }
+
+  if (!(account.peakEquity >= equity)) {
+    account.peakEquity = equity;
+    changed = true;
+  }
+
+  // Courbe : un point par minute si la valeur change, sinon un point toutes les 30 min.
+  const last = account.equity[account.equity.length - 1];
+  const moved = !last || Math.abs(equity - last.v) > 0.005;
+
+  if (!last || (moved && now - last.t >= 60_000) || now - last.t >= 30 * 60_000) {
+    account.equity.push({ t: now, v: equity });
 
     if (account.equity.length > MAX_EQUITY_POINTS) {
       const half = Math.floor(account.equity.length / 2);
@@ -1132,6 +1612,90 @@ function runEngine() {
   }
 }
 
+/* =========================================================
+   CLASSEMENT
+   - « month » : argent gagné depuis le début du mois (heure de Paris)
+   - « all »   : plus grosse valeur nette
+   Sont exclus : comptes sans activité, comptes masqués par leur
+   propriétaire et comptes ayant exécuté un ordre hors séance.
+   ========================================================= */
+
+const LEADERBOARD_SIZE = 50;
+let leaderboardCache = { at: 0, key: '', body: null };
+
+function buildLeaderboard(period, requester) {
+  const now = Date.now();
+  const cacheKey = `${period}|${requester ?? ''}`;
+
+  if (leaderboardCache.body && leaderboardCache.key === cacheKey && now - leaderboardCache.at < 4000) {
+    return leaderboardCache.body;
+  }
+
+  const fx = currentFx();
+  const key = monthKey(now);
+  const rows = [];
+  let me = null;
+
+  for (const account of accounts.values()) {
+    const active =
+      account.portfolio.trades.length > 0 ||
+      account.portfolio.positions.length > 0 ||
+      account.portfolio.orders.length > 0;
+    if (!active) continue;
+
+    const equity = totalEquityOf(account.portfolio, fx);
+    const base = account.monthStart?.key === key ? account.monthStart.equity : equity;
+
+    const row = {
+      pseudo: account.pseudo,
+      equity,
+      gainAll: equity - STARTING_CASH,
+      gainMonth: equity - base,
+      gainMonthPct: base > 0 ? ((equity - base) / base) * 100 : 0,
+      peak: Math.max(account.peakEquity ?? equity, equity),
+      trades: account.portfolio.trades.length,
+      since: account.createdAt,
+    };
+
+    const hidden = account.settings?.showInRanking === false;
+
+    if (account.pseudo === requester) me = { ...row, hidden, tainted: account.tainted };
+    if (hidden || account.tainted) continue;
+
+    rows.push(row);
+  }
+
+  const score = (row) => (period === 'month' ? row.gainMonth : row.equity);
+  rows.sort((a, b) => score(b) - score(a));
+  rows.forEach((row, index) => {
+    row.rank = index + 1;
+  });
+
+  if (me) {
+    const found = rows.find((row) => row.pseudo === me.pseudo);
+    me.rank = found ? found.rank : null;
+  }
+
+  const body = {
+    period,
+    month: key,
+    total: rows.length,
+    updatedAt: now,
+    entries: rows.slice(0, LEADERBOARD_SIZE),
+    me,
+  };
+
+  leaderboardCache = { at: now, key: cacheKey, body };
+  return body;
+}
+
+app.get('/api/leaderboard', (req, res) => {
+  const period = req.query.period === 'all' ? 'all' : 'month';
+  const requester = normalizePseudo(req.get('X-Pseudo'));
+
+  sendJson(req, res, buildLeaderboard(period, requester));
+});
+
 /* ---------------------------------------------------------
    ROUTES : COMPTES
    --------------------------------------------------------- */
@@ -1141,8 +1705,16 @@ function auth(req, res, next) {
   const account = pseudo ? accounts.get(pseudo) : null;
 
   if (!account) return bad(res, 'Compte inconnu : reconnecte-toi.', 401);
-  if (!checkPin(account, req.get('X-Pin'))) return bad(res, 'Code PIN incorrect.', 401);
 
+  const locked = pinLockMinutes(pseudo);
+  if (locked > 0) return bad(res, `Trop d’essais de PIN : réessaie dans ${locked} min.`, 429);
+
+  if (!checkPin(account, req.get('X-Pin'))) {
+    if (account.pin) registerPinFailure(pseudo);
+    return bad(res, 'Code PIN incorrect.', 401);
+  }
+
+  clearPinFailures(pseudo);
   req.account = account;
   next();
 }
@@ -1166,21 +1738,29 @@ app.post('/api/login', (req, res) => {
     accounts.set(pseudo, account);
     dirty.add(pseudo);
     created = true;
-  } else if (!checkPin(account, pin)) {
-    return res.status(401).json({
-      error: account.pin && !pin ? 'Ce compte est protégé par un PIN.' : 'Code PIN incorrect.',
-      pinRequired: true,
-    });
+  } else {
+    const locked = pinLockMinutes(pseudo);
+    if (locked > 0) return bad(res, `Trop d’essais de PIN : réessaie dans ${locked} min.`, 429);
+
+    if (!checkPin(account, pin)) {
+      if (account.pin && pin) registerPinFailure(pseudo);
+
+      return res.status(401).json({
+        error: account.pin && !pin ? 'Ce compte est protégé par un PIN.' : 'Code PIN incorrect.',
+        pinRequired: true,
+      });
+    }
+
+    clearPinFailures(pseudo);
   }
 
   processAccount(account);
-  res.json({ created, state: publicState(account) });
+  sendJson(req, res, { created, state: publicState(account, true) });
 });
 
 app.get('/api/state', auth, (req, res) => {
   processAccount(req.account);
-  res.set('Cache-Control', 'no-store');
-  res.json(publicState(req.account));
+  sendJson(req, res, publicState(req.account, req.query.equity === '1'));
 });
 
 app.put('/api/prefs', auth, (req, res) => {
@@ -1212,13 +1792,13 @@ app.put('/api/prefs', auth, (req, res) => {
     account.levels = clean;
   }
 
-  if (body.usdEur !== undefined) {
-    const fx = Number(body.usdEur);
-    if (fx > 0 && fx < 100) account.usdEur = String(body.usdEur);
-  }
+  // Le taux EUR/USD n'est plus modifiable : il vient de la BCE.
 
   if (body.settings && typeof body.settings === 'object') {
-    account.settings = { afterHours: Boolean(body.settings.afterHours) };
+    account.settings = {
+      afterHours: ALLOW_AFTER_HOURS && Boolean(body.settings.afterHours),
+      showInRanking: body.settings.showInRanking !== false,
+    };
   }
 
   dirty.add(account.pseudo);
@@ -1231,9 +1811,12 @@ app.post('/api/reset', auth, (req, res) => {
   account.portfolio = emptyPortfolio();
   account.equity = [];
   account.notices = [];
+  account.monthStart = null;
+  account.peakEquity = STARTING_CASH;
+  account.tainted = false;
   dirty.add(account.pseudo);
 
-  res.json({ state: publicState(account) });
+  sendJson(req, res, { state: publicState(account, true) });
 });
 
 app.post('/api/notices/clear', auth, (req, res) => {
@@ -1359,7 +1942,7 @@ app.post('/api/order', auth, (req, res) => {
     (item) => item.id === order.id && item.status === 'EN ATTENTE',
   );
 
-  res.json({ state: publicState(account), notices, pending: stillPending });
+  sendJson(req, res, { state: publicState(account), notices, pending: stillPending });
 });
 
 app.post('/api/order/:id/cancel', auth, (req, res) => {
@@ -1374,7 +1957,7 @@ app.post('/api/order/:id/cancel', auth, (req, res) => {
   };
 
   dirty.add(account.pseudo);
-  res.json({ state: publicState(account) });
+  sendJson(req, res, { state: publicState(account) });
 });
 
 app.post('/api/position/:symbol/close', auth, (req, res) => {
@@ -1385,22 +1968,24 @@ app.post('/api/position/:symbol/close', auth, (req, res) => {
   if (!position) return bad(res, 'Position introuvable.', 404);
 
   const now = Date.now();
+  const open = getMarketStatus(now).open;
 
-  if (!(getMarketStatus(now).open || account.settings.afterHours)) {
+  if (!(open || (ALLOW_AFTER_HOURS && account.settings.afterHours))) {
     return bad(res, 'Marché fermé : la clôture n’est possible qu’en séance.');
   }
 
-  const fx = Number(account.usdEur);
-  if (!(fx > 0)) return bad(res, 'Taux USD/EUR invalide.');
+  const fx = currentFx();
 
   const price = quoteCache.get(symbol)?.price ?? position.lastPriceUSD;
+  const before = account.portfolio;
   const result = closePosition(account.portfolio, position, price, fx, now, 'Clôture manuelle');
 
   account.portfolio = result.portfolio;
+  checkTaint(account, before, result.portfolio, now);
   addNotices(account, [{ kind: result.ok ? 'success' : 'error', text: result.message }], now);
   dirty.add(account.pseudo);
 
-  res.json({ state: publicState(account), message: result.message, ok: result.ok });
+  sendJson(req, res, { state: publicState(account), message: result.message, ok: result.ok });
 });
 
 app.post('/api/position/:symbol/levels', auth, (req, res) => {
@@ -1473,28 +2058,33 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
   processAccount(account);
   dirty.add(account.pseudo);
 
-  res.json({ state: publicState(account) });
+  sendJson(req, res, { state: publicState(account) });
 });
 
 /* ---------------------------------------------------------
    DÉMARRAGE
    --------------------------------------------------------- */
 
-loadAccounts();
-setInterval(flushDirty, 3000);
+await initStorage();
+await loadAccounts();
+await refreshFx();
 
-function shutdown() {
-  flushDirty();
+setInterval(() => void flushDirty(), 3000);
+setInterval(() => void refreshFx(), 3 * 3600_000).unref();
+
+async function shutdown() {
+  await flushDirty();
   process.exit(0);
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => void shutdown());
+process.on('SIGTERM', () => void shutdown());
 
 app.listen(PORT, () => {
   console.log(
     `Serveur lancé sur http://localhost:${PORT} · mode ${MODE} (flux ${FEED.toUpperCase()}` +
-      `${DELAY_MINUTES ? `, retard ${DELAY_MINUTES} min` : ''}) · ${accounts.size} compte(s)`,
+      `${DELAY_MINUTES ? `, retard historique ${DELAY_MINUTES} min` : ''}) · ` +
+      `${accounts.size} compte(s) · stockage ${pool ? 'PostgreSQL' : `fichiers (${DATA_DIR})`}`,
   );
   void pollLoop();
 });

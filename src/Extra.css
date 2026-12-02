@@ -1,0 +1,98 @@
+/* Ajouts : formulaire d'ordre à côté du graphique, classement, auto S/R */
+
+@media (min-width: 1281px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) 350px;
+  }
+}
+
+.order-form.compact {
+  position: static;
+  gap: 6px;
+  padding: 16px;
+}
+
+.order-form.compact .preview {
+  padding: 10px;
+  gap: 6px;
+}
+
+.quick-pcts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.quick-pcts button {
+  min-height: 28px;
+  color: var(--text-2);
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.quick-pcts button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.level-auto-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.level-auto-row:last-child {
+  border-bottom: 0;
+}
+
+.level-auto-row small {
+  color: var(--text-3);
+}
+
+.rank-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 6px;
+  color: var(--text-2);
+  background: var(--raised);
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.rank-badge.top {
+  color: #0b1220;
+  background: var(--amber);
+}
+
+.data-table tbody tr.lb-me {
+  background: var(--accent-soft);
+}
+
+.pin-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pin-row .input {
+  width: 180px;
+}
+
+.order-jump {
+  display: none;
+}
+
+@media (max-width: 1280px) {
+  .order-jump {
+    display: inline-flex;
+  }
+}
