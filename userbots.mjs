@@ -19,7 +19,7 @@
                                 getMarketStatus, currentFx, totalEquityOf, data: bot.data });
    ========================================================= */
 
-import { advise } from './src/engine.mjs';
+import { advise } from './src/Engine.mjs';
 
 const SIGNAL_LIST = [
   'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'AMD', 'NFLX',
