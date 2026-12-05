@@ -2156,7 +2156,7 @@ async function shutdown() {
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(
     `Serveur lancé sur http://localhost:${PORT} · mode ${MODE} (flux ${FEED.toUpperCase()}` +
       `${DELAY_MINUTES ? `, retard historique ${DELAY_MINUTES} min` : ''}) · ` +
