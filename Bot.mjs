@@ -37,7 +37,7 @@ import {
   STRATEGIES, SWING_STRATEGIES, simulate, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
 } from './Engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 
 const UNIVERSE = [
