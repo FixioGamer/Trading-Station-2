@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import Intro from './Intro'
-import StationAI from './StationAi'
+import StationAI from './StationAI.tsx'
 import './pro.css'
 
 const INTRO_KEY = 'ts-intro-seen';

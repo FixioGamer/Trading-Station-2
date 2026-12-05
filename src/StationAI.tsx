@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
-import { analyze, sizePosition, type Analysis } from './Analyst';
+import { analyze, sizePosition, type Analysis } from './analyst';
 import {
   ASSETS,
   ASSET_SYMBOLS,
@@ -21,7 +21,7 @@ import {
 
 import NewsModal from './NewsModal';
 import CalendarModal from './CalendarModal';
-import { AccountPanel, RestoreBanner, useBackup } from './Accountpanel';
+import { AccountPanel, RestoreBanner, useBackup } from './AccountPanel';
 
 const SESSION_KEY = 'trading-station-session';
 const INDEX_LABEL: Record<string, string> = {
