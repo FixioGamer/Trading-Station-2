@@ -39,7 +39,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './calendar.mjs';
+import { registercalendar } from './calendar.mjs';
 import { startBot } from './bot.mjs';
 
 dotenv.config();
@@ -2122,7 +2122,7 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
    --------------------------------------------------------- */
 
 registerExtras(app, { symbolSet: SYMBOL_SET, accounts, dirty, auth });
-registerCalendar(app, { symbolSet: SYMBOL_SET });
+registercalendar(app, { symbolSet: SYMBOL_SET });
 
 await initStorage();
 await loadAccounts();
