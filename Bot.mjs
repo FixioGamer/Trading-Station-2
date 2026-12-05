@@ -36,8 +36,8 @@ import crypto from 'node:crypto';
 import {
   STRATEGIES, SWING_STRATEGIES, simulate, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
+} from './Engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 
 const UNIVERSE = [
