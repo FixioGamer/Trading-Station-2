@@ -1,10 +1,45 @@
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import Intro from './Intro'
+import StationAI from './StationAi'
+import './pro.css'
+
+const INTRO_KEY = 'ts-intro-seen';
+
+function Root() {
+  // L'intro s'affiche à chaque nouvelle ouverture du site (une fois par onglet).
+  const [intro, setIntro] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(INTRO_KEY) !== '1'
+    } catch {
+      return true
+    }
+  })
+
+  return (
+    <>
+      <App />
+      <StationAI />
+      {intro && (
+        <Intro
+          onDone={() => {
+            try {
+              window.sessionStorage.setItem(INTRO_KEY, '1')
+            } catch {
+              // Facultatif.
+            }
+            setIntro(false)
+          }}
+        />
+      )}
+    </>
+  )
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <Root />
   </StrictMode>,
 )

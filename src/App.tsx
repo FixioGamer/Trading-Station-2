@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -389,7 +389,7 @@ function IndicatorPane({
   );
 }
 
-/** Écran de connexion : un pseudo (et un PIN facultatif). Le compte est créé s'il n'existe pas. */
+/** Écran d'accès : se connecter ou créer un compte. Le code PIN est obligatoire. */
 function LoginScreen({
   busy,
   error,
@@ -397,10 +397,62 @@ function LoginScreen({
 }: {
   busy: boolean;
   error: string;
-  onSubmit: (pseudo: string, pin: string) => void;
+  onSubmit: (pseudo: string, pin: string, create: boolean) => void;
 }) {
+  const [mode, setMode] = useState<'choose' | 'login' | 'create'>('choose');
   const [pseudo, setPseudo] = useState('');
   const [pin, setPin] = useState('');
+  const [pin2, setPin2] = useState('');
+  const [localError, setLocalError] = useState('');
+
+  const creating = mode === 'create';
+
+  function submit() {
+    if (busy) return;
+    if (!pseudo.trim()) return setLocalError('Entre ton pseudo.');
+    if (!/^\d{4,12}$/.test(pin)) return setLocalError('Le code PIN est obligatoire : 4 à 12 chiffres.');
+    if (creating && pin !== pin2) return setLocalError('Les deux codes PIN ne correspondent pas.');
+    setLocalError('');
+    onSubmit(pseudo, pin, creating);
+  }
+
+  const onEnter = (event: ReactKeyboardEvent) => {
+    if (event.key === 'Enter') submit();
+  };
+
+  if (mode === 'choose') {
+    return (
+      <div className="login-wrap" style={loginWrapStyle}>
+        <div className="login-card panel auth-choose" style={loginCardStyle}>
+          <div className="brand">
+            <div className="brand-mark" aria-hidden="true">T</div>
+            <div className="brand-name">Trading Station</div>
+          </div>
+
+          <h1 className="auth-title">Bienvenue</h1>
+          <p className="muted">Simulateur de trading avec {moneyEUR(STARTING_CASH)} virtuels. Aucun argent réel.</p>
+
+          <button type="button" className="auth-option primary" onClick={() => setMode('login')}>
+            <strong>Se connecter</strong>
+            <span>J’ai déjà un compte : pseudo et code PIN</span>
+          </button>
+
+          <div className="auth-or" aria-hidden="true">
+            <i />
+            <span>ou</span>
+            <i />
+          </div>
+
+          <button type="button" className="auth-option" onClick={() => setMode('create')}>
+            <strong>Créer un compte</strong>
+            <span>Première visite : je choisis un pseudo et un code PIN</span>
+          </button>
+
+          <p className="muted login-note">Le code PIN est obligatoire pour protéger ton portefeuille.</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="login-wrap" style={loginWrapStyle}>
@@ -410,10 +462,26 @@ function LoginScreen({
           <div className="brand-name">Trading Station</div>
         </div>
 
-        <h1>Connexion</h1>
+        <button
+          type="button"
+          className="auth-back"
+          onClick={() => {
+            setMode('choose');
+            setLocalError('');
+            setPin('');
+            setPin2('');
+          }}
+        >
+          ← Retour
+        </button>
+
+        <h1 className="auth-title">{creating ? 'Créer un compte' : 'Se connecter'}</h1>
+
+
         <p className="muted">
-          Entre ton pseudo. S’il n’existe pas, le compte est créé avec {moneyEUR(STARTING_CASH)} de
-          départ. Ton portefeuille continue d’évoluer même quand tu fermes la page.
+          {creating
+            ? `Choisis un pseudo et un code PIN. Tu démarres avec ${moneyEUR(STARTING_CASH)} virtuels et ton portefeuille continue d’évoluer même quand tu fermes la page.`
+            : 'Retrouve ton portefeuille, tes ordres et ton historique avec ton pseudo et ton code PIN.'}
         </p>
 
         <label className="field-label" htmlFor="login-pseudo">
@@ -428,42 +496,53 @@ function LoginScreen({
           maxLength={24}
           placeholder="ex. alex_92"
           onChange={(event) => setPseudo(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && pseudo.trim() && !busy) onSubmit(pseudo, pin);
-          }}
+          onKeyDown={onEnter}
         />
 
         <label className="field-label" htmlFor="login-pin">
-          Code PIN (facultatif, 4 à 12 chiffres)
+          Code PIN (4 à 12 chiffres)
         </label>
         <input
           id="login-pin"
           className="input"
           type="password"
           inputMode="numeric"
-          autoComplete="current-password"
+          autoComplete={creating ? 'new-password' : 'current-password'}
           maxLength={12}
           value={pin}
-          placeholder="Protège ton compte"
+          placeholder="••••"
           onChange={(event) => setPin(event.target.value.replace(/\D/g, ''))}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && pseudo.trim() && !busy) onSubmit(pseudo, pin);
-          }}
+          onKeyDown={onEnter}
         />
 
-        {error && <div className="alert error">{error}</div>}
+        {creating && (
+          <>
+            <label className="field-label" htmlFor="login-pin2">
+              Confirme le code PIN
+            </label>
+            <input
+              id="login-pin2"
+              className="input"
+              type="password"
+              inputMode="numeric"
+              autoComplete="new-password"
+              maxLength={12}
+              value={pin2}
+              placeholder="••••"
+              onChange={(event) => setPin2(event.target.value.replace(/\D/g, ''))}
+              onKeyDown={onEnter}
+            />
+          </>
+        )}
 
-        <button
-          type="button"
-          className="btn btn-primary block"
-          disabled={busy || !pseudo.trim()}
-          onClick={() => onSubmit(pseudo, pin)}
-        >
-          {busy ? 'Connexion…' : 'Se connecter / créer le compte'}
+        {(localError || error) && <div className="alert error">{localError || error}</div>}
+
+        <button type="button" className="btn btn-primary block" disabled={busy} onClick={submit}>
+          {busy ? 'Patiente…' : creating ? 'Créer mon compte' : 'Me connecter'}
         </button>
 
         <p className="muted login-note">
-          Sans PIN, toute personne qui connaît ton pseudo peut ouvrir ton compte.
+          Note ton code PIN : il n’est pas récupérable. Simulation uniquement, aucun argent réel.
         </p>
       </div>
     </div>
@@ -475,6 +554,37 @@ function LoginScreen({
    ========================================================= */
 
 function App() {
+  /* ---------- colonne d'ordres : suit la page, sans défilement séparé ---------- */
+
+  const pinCleanup = useRef<(() => void) | null>(null);
+  const pinRef = useCallback((el: HTMLDivElement | null) => {
+    pinCleanup.current?.();
+    pinCleanup.current = null;
+    if (!el) return;
+
+    const update = () => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;top:var(--sticky-top);visibility:hidden;pointer-events:none';
+      document.body.appendChild(probe);
+      const stickyTop = probe.getBoundingClientRect().top || 96;
+      probe.remove();
+
+      // Si la colonne est plus haute que l'écran, elle reste accrochée par le bas : on la voit en entier
+      // en faisant défiler la page, comme le graphique, sans second défilement.
+      const top = Math.min(stickyTop, window.innerHeight - el.offsetHeight - 12);
+      el.style.top = `${Math.round(top)}px`;
+    };
+
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    window.addEventListener('resize', update);
+    pinCleanup.current = () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+
   /* ---------- compte ---------- */
 
   const [session, setSession] = useState<Session | null>(loadSession);
@@ -632,8 +742,8 @@ function App() {
   const currentLevels = levels[selectedAsset.symbol] ?? [];
 
   const autoLevels = useMemo(
-    () => (showAutoSR ? computeAutoLevels(bars) : []),
-    [bars, showAutoSR],
+    () => (showAutoSR ? computeAutoLevels(bars, 3, period) : []),
+    [bars, showAutoSR, period],
   );
 
   const livePositions = useMemo(
@@ -935,7 +1045,7 @@ function App() {
     [clearSession],
   );
 
-  async function handleLogin(pseudo: string, pin: string) {
+  async function handleLogin(pseudo: string, pin: string, create: boolean) {
     setLoggingIn(true);
     setAuthError('');
 
@@ -944,7 +1054,7 @@ function App() {
         'POST',
         '/api/login',
         null,
-        { pseudo, pin },
+        { pseudo, pin, create },
       );
 
       const next: Session = { pseudo: result.state.pseudo, pin: pin.trim() };
@@ -3116,6 +3226,7 @@ function App() {
               </div>
 
               <aside className="chart-side">
+                <div className="side-pin" ref={pinRef}>
                 {renderOrderForm(true)}
 
                 <div className="panel side-card">
@@ -3153,6 +3264,11 @@ function App() {
                   </button>
                 </div>
 
+                </div>
+              </aside>
+            </div>
+
+            <div className="chart-extras">
                 <div className="panel side-card">
                   <h3>S/R automatiques</h3>
                   {showAutoSR && autoLevels.length > 0 ? (
@@ -3211,7 +3327,6 @@ function App() {
                     <strong>{moneyUSD(indicators.last.sma200)}</strong>
                   </div>
                 </div>
-              </aside>
             </div>
           </section>
         )}

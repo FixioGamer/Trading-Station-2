@@ -1,0 +1,703 @@
+/* =========================================================
+   WARREN : robot de trading côté serveur, multi-stratégies, qui apprend
+   Un vrai compte (pseudo + PIN) visible au classement. Il travaille sur
+   le serveur : même si personne n'est connecté, même si tu es hors ligne
+   (le serveur doit rester allumé).
+
+   STRATÉGIES (comme un fonds quantitatif : plusieurs façons de gagner)
+   - tendance        : MM 20/50/200 + ADX + MACD + RSI (swing, plusieurs jours)
+   - retour moyenne  : RSI + Bollinger quand le marché n'a pas de tendance forte
+   - cassure         : plus haut / plus bas 20 bougies + volume
+   - momentum        : force relative sur 60 séances
+   - scalping        : bougies 5 min, VWAP + Stochastique + volume (quelques dizaines de minutes)
+   - événement       : actualités très marquées / résultats d'entreprise + confirmation du prix
+   Il peut acheter ET vendre à découvert, avec un levier de 1 à 3 selon la conviction.
+
+   FILTRES : régime du marché (SPY), calendrier économique (pas d'entrée avant
+   NFP / CPI / Fed, levier coupé avant la publication), résultats d'entreprises,
+   ambiance des titres d'actualité, limites par secteur, risque total ouvert,
+   disjoncteur de perte journalière, réduction du risque en cas de repli.
+
+   APPRENTISSAGE
+   1. Simulation : toutes les 12 h il rejoue chaque stratégie sur ~6 ans de
+      bougies de tout l'univers (stop, objectif, durée, frais), mesure l'espérance
+      de gain hors échantillon, choisit le meilleur seuil de signal et règle le
+      poids de chaque stratégie. Monte-Carlo pour calibrer le risque.
+   2. Réel : à chaque trade clôturé il mesure son résultat en multiple du risque
+      (R), met à jour la fiabilité de la stratégie, écrit une leçon et met la
+      valeur en pause après une perte.
+   Son cerveau est enregistré dans le compte : il survit aux redémarrages.
+
+   Simulation uniquement, pas un conseil en investissement.
+   Identifiants : BOT_PSEUDO (défaut « Warren ») et BOT_PIN dans le .env.
+   ========================================================= */
+
+import crypto from 'node:crypto';
+import {
+  STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, statsOf, monteCarlo, regimeOf, sectorOf,
+  createData, nyMinutes, clamp, round,
+} from './Engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
+import { getHeadlines } from './extras.mjs';
+
+const UNIVERSE = [
+  'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'AMD', 'NFLX',
+  'ORCL', 'CRM', 'ADBE', 'PLTR', 'UBER', 'JPM', 'BAC', 'GS', 'V', 'MA',
+  'XOM', 'CVX', 'LLY', 'JNJ', 'UNH', 'ABBV', 'WMT', 'COST', 'KO', 'PG',
+  'CAT', 'BA', 'DIS', 'SPY', 'QQQ', 'IWM', 'GLD', 'XLF', 'XLK', 'SMH',
+];
+const SCALP_LIST = ['NVDA', 'TSLA', 'AAPL', 'AMD', 'META', 'AMZN', 'MSFT', 'SPY', 'QQQ', 'PLTR'];
+
+const TFS = { trend: ['1day'], momentum: ['1day'], meanrev: ['1h', '1day'], breakout: ['1h', '1day'], scalp: ['5min'] };
+const STRAT_LABEL = {
+  trend: 'Tendance', meanrev: 'Retour à la moyenne', breakout: 'Cassure', momentum: 'Momentum', scalp: 'Scalping', event: 'Événement',
+};
+const ALL_STRATS = ['trend', 'meanrev', 'breakout', 'momentum', 'scalp', 'event'];
+
+const CYCLE_MS = 30_000;
+const BACKTEST_EVERY_MS = 12 * 3600_000;
+const MAX_POSITIONS = 8;
+const MAX_PER_SECTOR = 3;
+const BASE_RISK = 0.0075; // part du capital risquée par trade
+const MAX_OPEN_RISK = 0.06; // risque total ouvert maximum
+const MAX_MARGIN_PCT = 0.12; // marge maximale par position
+const DAILY_LOSS_STOP = 0.03;
+const ENTRY_MIN = 0.45;
+const LOG_MAX = 100;
+const LESSON_MAX = 40;
+
+/* ----- sentiment des titres ----- */
+
+const POS = /\b(beat|beats|surge|surges|soar|soars|rally|rallies|record|upgrade|upgraded|raises|raised|strong|jumps?|gains?|rises?|profit|growth|approval|approved|outperform|bullish|boost|rebound|tops|optimism|wins?|breakthrough|buyback|partnership|contract)\b/i;
+const NEG = /\b(miss|misses|plunge|plunges|tumble|tumbles|downgrade|downgraded|lawsuit|probe|investigation|recall|cuts?|layoffs?|falls?|slump|warning|warns?|bankruptcy|fraud|tariffs?|sell-?off|crash|slides?|drops?|weak|recession|fears?|loss|losses|war|default|sanctions|halt|resigns?|delay|delays|delayed|ban|banned|fine|fined)\b/i;
+
+function sentimentOf(items, now) {
+  let sum = 0;
+  let weight = 0;
+  const hits = [];
+
+  for (const item of items.slice(0, 14)) {
+    const age = now - item.time;
+    const w = age < 3 * 3600_000 ? 1 : age < 12 * 3600_000 ? 0.6 : 0.3;
+    const s = (POS.test(item.title) ? 1 : 0) - (NEG.test(item.title) ? 1 : 0);
+    sum += s * w;
+    weight += w;
+    if (s !== 0 && hits.length < 3) hits.push({ s, title: item.title, recent: age < 6 * 3600_000 });
+  }
+
+  return { value: weight ? clamp((sum / weight) * 1.6, -1, 1) : 0, hits };
+}
+
+/* ----- robot ----- */
+
+export function startBot(ctx) {
+  const {
+    accounts, dirty, quoteCache, freshAccount, processAccount, newId, loadHistory,
+    symbolSet, getMarketStatus, currentFx, totalEquityOf,
+  } = ctx;
+
+  const data = ctx.data ?? createData(loadHistory);
+  const rawPseudo = (process.env.BOT_PSEUDO || 'Warren').trim();
+  const pseudo = rawPseudo.toLowerCase();
+  const universe = UNIVERSE.filter((s) => symbolSet.has(s));
+  const scalpList = SCALP_LIST.filter((s) => symbolSet.has(s));
+  let generated = '';
+
+  let pin = (process.env.BOT_PIN || '').trim();
+  if (!/^\d{4,12}$/.test(pin)) pin = '';
+
+  let account = accounts.get(pseudo);
+
+  if (!account) {
+    if (!pin) {
+      pin = String(crypto.randomInt(100000, 999999));
+      generated = pin;
+    }
+    account = freshAccount(pseudo, pin);
+    account.settings.showInRanking = true;
+    account.isBot = true;
+    accounts.set(pseudo, account);
+    dirty.add(pseudo);
+  } else {
+    account.isBot = true;
+    if (pin) {
+      const salt = crypto.randomBytes(16).toString('hex');
+      account.pin = { salt, hash: crypto.scryptSync(pin, salt, 32).toString('hex') };
+      dirty.add(pseudo);
+    }
+  }
+
+  for (const [name, other] of accounts) {
+    if (name !== pseudo && other.isBot) {
+      other.isBot = false;
+      other.settings = { ...other.settings, showInRanking: false };
+      dirty.add(name);
+    }
+  }
+
+  console.log(
+    `Robot « ${rawPseudo} » actif. Connexion : pseudo « ${rawPseudo} » · PIN ` +
+      (generated ? `${generated} (généré : note-le, mets BOT_PIN dans .env pour le fixer)` : pin ? 'celui de BOT_PIN' : 'inchangé'),
+  );
+
+  account.botLog = Array.isArray(account.botLog) ? account.botLog : [];
+
+  /* ---- cerveau persistant ---- */
+  const saved = account.brain?.version === 3 ? account.brain : {};
+  const brain = (account.brain = {
+    version: 3,
+    generation: 0,
+    trained: 0,
+    lastBacktest: 0,
+    backtest: null,
+    mc: null,
+    edge: {},
+    open: {},
+    cooldown: {},
+    lessons: [],
+    stats: { trades: 0, wins: 0, sumPnl: 0, sumR: 0, recent: [] },
+    symbolStats: {},
+    peak: 0,
+    day: { key: '', equity: 0 },
+    ...saved,
+  });
+  brain.strat = brain.strat ?? {};
+  for (const s of ALL_STRATS) {
+    brain.strat[s] = {
+      w: s === 'scalp' || s === 'event' ? 0.6 : 0.8,
+      minSig: 0.5,
+      bt: null,
+      live: { n: 0, wins: 0, sumR: 0, ewma: 0 },
+      ...(brain.strat[s] ?? {}),
+    };
+  }
+
+  const status = {
+    lastRun: 0,
+    macro: { bias: 0, reasons: [], imminent: null },
+    regime: null,
+    note: 'En attente de la prochaine séance.',
+    sentiment: { market: 0, hits: [] },
+    backtesting: false,
+    watch: [],
+    halted: '',
+  };
+
+  const log = (symbol, action, reason) => {
+    account.botLog.unshift({ t: Date.now(), symbol, action, reason });
+    if (account.botLog.length > LOG_MAX) account.botLog.length = LOG_MAX;
+    dirty.add(pseudo);
+  };
+
+  const lesson = (text) => {
+    brain.lessons.unshift({ t: Date.now(), text });
+    if (brain.lessons.length > LESSON_MAX) brain.lessons.length = LESSON_MAX;
+    dirty.add(pseudo);
+  };
+
+  function placeOrder(symbol, side, quantity, stopLoss, takeProfit, leverage = 1) {
+    const order = {
+      id: newId(),
+      symbol,
+      name: symbol,
+      side,
+      type: 'MARCHÉ',
+      quantity,
+      leverage,
+      stopLoss,
+      takeProfit,
+      stopTriggered: false,
+      status: 'EN ATTENTE',
+      createdAt: new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }),
+    };
+    account.portfolio = { ...account.portfolio, orders: [order, ...account.portfolio.orders].slice(0, 200) };
+    processAccount(account);
+    dirty.add(pseudo);
+  }
+
+  /* ================== 1. SIMULATION SUR L'HISTORIQUE ================== */
+
+  async function runBacktest() {
+    if (status.backtesting) return;
+    status.backtesting = true;
+
+    try {
+      const THRESH = [0.4, 0.5, 0.6, 0.7];
+      const pool = {}; // strat -> seuil -> { all: [R], oos: [R] }
+      const edge = {};
+      let samples = 0;
+
+      for (const symbol of universe) {
+        let S;
+        try {
+          S = (await data.series(symbol, '1day', 1500)).S;
+        } catch {
+          continue;
+        }
+        if (S.n < 320) continue;
+        samples += S.n;
+        const split = Math.floor(S.n * 0.7);
+        let sumR = 0;
+        let n = 0;
+
+        for (const strat of SWING_STRATEGIES) {
+          for (const th of THRESH) {
+            const trades = simulate(S, strat, th);
+            const bucket = ((pool[strat] ??= {})[th] ??= { all: [], oos: [] });
+            for (const t of trades) {
+              bucket.all.push(t.R);
+              if (t.i >= split) bucket.oos.push(t.R);
+            }
+            if (th === 0.5) {
+              for (const t of trades) { sumR += t.R; n += 1; }
+            }
+          }
+        }
+
+        edge[symbol] = { n, avgR: n ? round(sumR / n, 3) : 0 };
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+
+      if (samples < 4000) throw new Error('historique insuffisant');
+
+      const allR = [];
+
+      for (const strat of SWING_STRATEGIES) {
+        let best = null;
+        for (const th of THRESH) {
+          const b = pool[strat]?.[th];
+          if (!b || b.oos.length < 25) continue;
+          const o = b.oos.reduce((a, r) => a + r, 0) / b.oos.length;
+          if (!best || o > best.o) best = { th, o, b };
+        }
+        const pick = best ?? (pool[strat]?.[0.5] ? { th: 0.5, o: statsOf(pool[strat][0.5].oos.map((R) => ({ R }))).avgR, b: pool[strat][0.5] } : null);
+        if (!pick) continue;
+
+        const all = statsOf(pick.b.all.map((R) => ({ R })));
+        const target = clamp(0.4 + 1.8 * pick.o, 0.1, 2);
+        const live = brain.strat[strat].live;
+        const wLive = live.n >= 6 ? clamp(0.4 + 1.8 * live.ewma, 0.1, 2) : null;
+
+        brain.strat[strat].minSig = pick.th;
+        brain.strat[strat].bt = { n: all.n, win: round(all.win, 2), avgR: round(all.avgR, 3), oos: round(pick.o, 3), oosN: pick.b.oos.length };
+        brain.strat[strat].w = round(wLive === null ? target : 0.4 * target + 0.6 * wLive, 2);
+        if (brain.strat[strat].w > 0.2) allR.push(...pick.b.all);
+      }
+
+      brain.edge = edge;
+      brain.mc = monteCarlo(allR, BASE_RISK);
+      brain.trained += 1;
+      brain.lastBacktest = Date.now();
+      brain.generation += 1;
+      brain.backtest = { samples, symbols: Object.keys(edge).length };
+
+      const ranked = SWING_STRATEGIES.filter((s) => brain.strat[s].bt).sort((a, b) => brain.strat[b].bt.oos - brain.strat[a].bt.oos);
+      const best = ranked[0];
+      if (best) {
+        lesson(
+          `Entraînement n°${brain.trained} : ${samples.toLocaleString('fr-FR')} bougies rejouées sur ${brain.backtest.symbols} valeurs. ` +
+            `Meilleure stratégie hors échantillon : « ${STRAT_LABEL[best]} » (${brain.strat[best].bt.oos >= 0 ? '+' : ''}${brain.strat[best].bt.oos} R par trade, seuil ${brain.strat[best].minSig}). ` +
+            (brain.mc ? `Monte-Carlo : risque de repli > 12 % sur 60 trades = ${Math.round(brain.mc.probDD12 * 100)} %.` : ''),
+        );
+      }
+      log('—', 'Apprentissage', `Simulation terminée : ${samples.toLocaleString('fr-FR')} bougies, poids des stratégies mis à jour.`);
+    } catch (error) {
+      console.warn('Warren, simulation :', error.message);
+    } finally {
+      status.backtesting = false;
+    }
+  }
+
+  /* ================== 2. APPRENTISSAGE SUR LES TRADES RÉELS ================== */
+
+  function learnFromClosedTrades(now) {
+    for (const [symbol, o] of Object.entries(brain.open)) {
+      if (account.portfolio.positions.some((p) => p.symbol === symbol)) continue;
+
+      const trade = account.portfolio.trades.find((t) => t.symbol === symbol && t.closedAt >= o.t);
+      if (!trade) {
+        if (now - o.t > 4 * 86400_000) delete brain.open[symbol];
+        continue;
+      }
+
+      const dir = trade.direction === 'SHORT' ? -1 : 1;
+      const R = ((trade.exitUSD - trade.entryUSD) * dir) / Math.max(1e-9, o.riskPx);
+      const win = R > 0;
+      const st = brain.strat[o.strat] ?? brain.strat.trend;
+      const L = st.live;
+
+      L.n += 1;
+      L.wins += win ? 1 : 0;
+      L.sumR += R;
+      L.ewma = L.n === 1 ? R : L.ewma * 0.85 + R * 0.15;
+
+      const before = st.w;
+      if (L.n >= 6) {
+        const wLive = clamp(0.4 + 1.8 * L.ewma, 0.1, 2);
+        const wBt = st.bt ? clamp(0.4 + 1.8 * st.bt.oos, 0.1, 2) : st.w;
+        st.w = round(0.4 * wBt + 0.6 * wLive, 2);
+      }
+
+      const s = brain.stats;
+      s.trades += 1;
+      s.wins += win ? 1 : 0;
+      s.sumR += R;
+      s.sumPnl += trade.pnlEUR ?? 0;
+      s.recent = [...s.recent, win ? 1 : 0].slice(-20);
+
+      const ss = (brain.symbolStats[symbol] = brain.symbolStats[symbol] ?? { n: 0, sumR: 0 });
+      ss.n += 1;
+      ss.sumR += R;
+
+      let pause = '';
+      if (!win) {
+        const ms = o.strat === 'scalp' ? 30 * 60_000 : ss.n >= 3 && ss.sumR < -2 ? 5 * 86400_000 : 86400_000;
+        brain.cooldown[symbol] = now + ms;
+        pause = ` ${symbol} mis en pause ${ms >= 86400_000 ? Math.round(ms / 86400_000) + ' j' : '30 min'}.`;
+      }
+
+      brain.generation += 1;
+      lesson(
+        `${win ? 'Gain' : 'Perte'} sur ${symbol} (${STRAT_LABEL[o.strat] ?? o.strat}, ${dir > 0 ? 'achat' : 'vente à découvert'} ×${o.leverage}) : ${R >= 0 ? '+' : ''}${round(R, 2)} R. ` +
+          `Fiabilité de la stratégie : ${L.n} trades réels, ${round((L.wins / L.n) * 100, 0)} % de réussite.` +
+          (Math.abs(st.w - before) >= 0.01 ? ` Poids ${round(before, 2)} → ${st.w}.` : '') +
+          pause,
+      );
+      log(symbol, win ? 'Leçon (gain)' : 'Leçon (perte)', `${round(R, 2)} R avec la stratégie « ${STRAT_LABEL[o.strat] ?? o.strat} » : confiance ajustée.`);
+
+      delete brain.open[symbol];
+      dirty.add(pseudo);
+    }
+  }
+
+  const streakFactor = () => {
+    const r = brain.stats.recent;
+    if (r.length >= 3 && r.slice(-3).every((x) => x === 0)) return 0.5;
+    if (r.length >= 4 && r.slice(-4).every((x) => x === 1)) return 1.15;
+    return 1;
+  };
+
+  /* ================== 3. ANALYSE ================== */
+
+  const newsCache = new Map();
+
+  async function symbolNews(symbol, now) {
+    const hit = newsCache.get(symbol);
+    if (hit && now - hit.at < 12 * 60_000) return hit.sentiment;
+    let sentiment = { value: 0, hits: [] };
+    try {
+      sentiment = sentimentOf(await getHeadlines('symbol', symbol), now);
+    } catch {
+      // neutre
+    }
+    newsCache.set(symbol, { at: now, sentiment });
+    return sentiment;
+  }
+
+  /** Meilleur candidat (stratégie + sens) pour un symbole, après tous les filtres. */
+  async function bestCandidate(symbol, ctxm, now) {
+    const needDaily = await data.series(symbol, '1day', 700);
+    const D = needDaily.S;
+    if (D.n < 120) return null;
+
+    const cands = [];
+    const cache = { '1day': D };
+
+    for (const strat of ['trend', 'momentum', 'meanrev', 'breakout']) {
+      for (const tf of TFS[strat]) {
+        const S = cache[tf] ?? (cache[tf] = (await data.series(symbol, tf, 700)).S);
+        if (S.n < 120) continue;
+        const r = STRATEGIES[strat](S, S.n - 1);
+        if (r && Math.abs(r.sig) >= brain.strat[strat].minSig) cands.push({ strat, tf, ...r, S });
+      }
+    }
+
+    if (scalpList.includes(symbol)) {
+      const S = (await data.series(symbol, '5min', 400)).S;
+      if (S.n > 120) {
+        const r = STRATEGIES.scalp(S, S.n - 1);
+        if (r && Math.abs(r.sig) >= 0.55) cands.push({ strat: 'scalp', tf: '5min', ...r, S });
+      }
+    }
+
+    const news = await symbolNews(symbol, now);
+    const ern = earningsState(ctxm.earnList, symbol);
+    const last = D.close[D.n - 1];
+
+    // Stratégie « événement » : titres très marqués ou résultats surprenants, confirmés par le prix.
+    const recentHits = news.hits.filter((h) => h.recent);
+    const move3 = D.n > 4 ? (last / D.close[D.n - 4] - 1) * 100 : 0;
+    if (Math.abs(news.value) >= 0.6 && recentHits.length >= 2 && Math.sign(move3) === Math.sign(news.value) && Math.abs(move3) > 0.8) {
+      cands.push({ strat: 'event', tf: '1day', sig: Math.sign(news.value) * 0.65, why: [`actualités ${news.value > 0 ? 'très positives' : 'très négatives'} confirmées par le cours`, `« ${recentHits[0].title.slice(0, 70)} »`], stopATR: 1.6, targetATR: 3.2, hold: 3, S: D });
+    }
+    if (Math.abs(ern.bias) >= 0.6 && !ern.soon) {
+      cands.push({ strat: 'event', tf: '1day', sig: Math.sign(ern.bias) * 0.7, why: ern.reasons, stopATR: 1.6, targetATR: 3.5, hold: 4, S: D });
+    }
+
+    const out = [];
+
+    for (const c of cands) {
+      const dir = Math.sign(c.sig);
+      let adj = Math.abs(c.sig) * clamp(brain.strat[c.strat].w, 0.1, 2) * (dir > 0 ? ctxm.regime.longBias : ctxm.regime.shortBias);
+
+      // Actualités : un titre contraire pénalise, un titre favorable renforce.
+      if (c.strat !== 'event') {
+        if (news.value * dir < -0.4) adj *= 0.55;
+        else if (news.value * dir > 0.4) adj *= 1.1;
+      }
+      adj *= 1 + 0.12 * clamp(ctxm.macro.bias, -1.5, 1.5) * dir;
+
+      const why = [...c.why];
+      if (news.value * dir < -0.4) why.push('actualités contraires');
+      if (news.value * dir > 0.4) why.push('actualités favorables');
+
+      const atr = c.S.atr[c.S.n - 1];
+      if (!(atr > 0)) continue;
+      out.push({ symbol, strat: c.strat, tf: c.tf, dir, adj, sig: c.sig, why, stopATR: c.stopATR, targetATR: c.targetATR, hold: c.hold, atr, price: c.S.close[c.S.n - 1], earningsSoon: ern.soon });
+    }
+
+    out.sort((a, b) => b.adj - a.adj);
+    return out[0] ?? null;
+  }
+
+  /* ================== 4. CYCLE ================== */
+
+  async function marketSentiment(now) {
+    try {
+      const s = sentimentOf(await getHeadlines('markets'), now);
+      status.sentiment = { market: s.value, hits: s.hits };
+    } catch {
+      // dernière valeur conservée
+    }
+  }
+
+  const holdMs = (strat, tf, hold) =>
+    strat === 'scalp' ? hold * 5 * 60_000 : tf === '1h' ? hold * 3600_000 * 1.4 : hold * 86400_000 * 1.5;
+
+  let rrAll = 0;
+  let rrScalp = 0;
+
+  async function cycle() {
+    try {
+      const now = Date.now();
+      status.lastRun = now;
+      learnFromClosedTrades(now);
+      if (now - brain.lastBacktest > BACKTEST_EVERY_MS) void runBacktest();
+
+      const market = getMarketStatus(now);
+      if (!market.open) {
+        status.note = status.backtesting ? 'Marché fermé : Warren s’entraîne sur l’historique.' : 'Marché fermé : Warren révise ses leçons et attend l’ouverture.';
+        return;
+      }
+
+      const mins = nyMinutes(now);
+      const fx = currentFx();
+      const equity = totalEquityOf(account.portfolio, fx);
+
+      // Disjoncteur journalier et repli maximal.
+      const dayKey = new Date(now).toISOString().slice(0, 10);
+      if (brain.day.key !== dayKey) brain.day = { key: dayKey, equity };
+      brain.peak = Math.max(brain.peak || equity, equity);
+      const dayLoss = 1 - equity / brain.day.equity;
+      const drawdown = 1 - equity / brain.peak;
+      status.halted = dayLoss > DAILY_LOSS_STOP ? `Perte journalière de ${round(dayLoss * 100, 1)} % : plus aucune nouvelle position aujourd’hui.` : '';
+
+      const [{ events }, earn] = await Promise.all([loadCalendar(), loadEarnings(symbolSet)]);
+      await marketSentiment(now);
+      const macro = macroState(events, now);
+      status.macro = macro;
+
+      const spy = await data.series('SPY', '1day', 700);
+      const regime = regimeOf(spy.S);
+      status.regime = regime;
+
+      const ctxm = { macro, regime, earnList: earn.list };
+      const riskMult = regime.riskMult * streakFactor() * (drawdown > 0.08 ? 0.5 : 1);
+
+      status.note = macro.imminent
+        ? `Publication importante imminente (${macro.imminent.title}) : pas de nouvelle entrée, levier coupé.`
+        : status.halted || `Régime ${regime.name}${regime.volatile ? ', volatilité élevée' : ''} : surveillance active.`;
+
+      const positions = account.portfolio.positions;
+      const held = positions.map((p) => p.symbol);
+
+      /* --- gestion des positions ouvertes --- */
+      for (const pos of [...positions]) {
+        const symbol = pos.symbol;
+        const o = brain.open[symbol] ?? { t: now - 3600_000, strat: 'trend', tf: '1day', dir: Math.sign(pos.quantity), leverage: pos.leverage ?? 1, riskPx: Math.abs(pos.averagePriceUSD) * 0.03, hold: 20 };
+        const dir = Math.sign(pos.quantity);
+        const quote = quoteCache.get(symbol);
+        if (!quote) continue;
+        const last = quote.price;
+        const qty = Math.abs(pos.quantity);
+        const close = (action, why) => {
+          placeOrder(symbol, dir > 0 ? 'VENTE' : 'ACHAT', qty);
+          log(symbol, action, why);
+        };
+
+        // Levier coupé avant une publication majeure et avant la clôture.
+        if ((pos.leverage ?? 1) > 1 && macro.imminent) { close('Clôture (publication)', `Position avec levier ×${pos.leverage} soldée avant ${macro.imminent.title}.`); continue; }
+        if ((pos.leverage ?? 1) > 1 && mins >= 945) { close('Clôture (levier)', 'Aucune position à levier gardée pour la nuit.'); continue; }
+        if (o.strat === 'scalp' && mins >= 950) { close('Clôture du scalp', 'Fin de séance : le scalp est soldé.'); continue; }
+
+        // Durée maximale de la stratégie.
+        if (now - o.t > holdMs(o.strat, o.tf, o.hold)) { close('Clôture (durée)', `Durée maximale de la stratégie « ${STRAT_LABEL[o.strat]} » atteinte.`); continue; }
+
+        // Stop suiveur par paliers de risque (R).
+        const R = ((last - pos.averagePriceUSD) * dir) / Math.max(1e-9, o.riskPx);
+        const lock = R >= 2 ? 1 : R >= 1 ? 0.1 : null;
+        if (lock !== null && pos.stopLoss !== undefined) {
+          const newStop = Number((pos.averagePriceUSD + dir * lock * o.riskPx).toFixed(2));
+          if (dir > 0 ? newStop > pos.stopLoss : newStop < pos.stopLoss) {
+            account.portfolio = { ...account.portfolio, positions: account.portfolio.positions.map((p) => (p.symbol === symbol ? { ...p, stopLoss: newStop } : p)) };
+            processAccount(account);
+            dirty.add(pseudo);
+            log(symbol, 'Stop remonté', `+${round(R, 1)} R : stop placé à ${newStop} $ (${lock >= 1 ? 'gain verrouillé' : 'seuil de rentabilité'}).`);
+          }
+        }
+
+        // Signal retourné : on sort.
+        try {
+          const c = await bestCandidate(symbol, ctxm, now);
+          if (c && c.dir === -dir && c.adj >= ENTRY_MIN + 0.1) close('Clôture (signal inversé)', `Nouveau signal « ${STRAT_LABEL[c.strat]} » dans l’autre sens : ${c.why.slice(0, 2).join(', ')}.`);
+        } catch {
+          // analyse indisponible : on garde la position et ses stops
+        }
+      }
+
+      /* --- recherche d'entrées --- */
+      if (macro.imminent || status.halted) return;
+      if (mins < 575 || mins > 945) return; // pas dans les 5 premières minutes ni les 15 dernières
+
+      const queue = new Set();
+      for (let k = 0; k < 5; k++) queue.add(universe[rrAll++ % universe.length]);
+      if (scalpList.length) for (let k = 0; k < 2; k++) queue.add(scalpList[rrScalp++ % scalpList.length]);
+      for (const s of held) queue.delete(s);
+
+      const watch = [];
+
+      for (const symbol of queue) {
+        if (account.portfolio.positions.length >= MAX_POSITIONS) break;
+        const quote = quoteCache.get(symbol);
+        if (!quote || now - quote.at > 180_000) continue;
+        if ((brain.cooldown[symbol] ?? 0) > now) continue;
+
+        let c;
+        try {
+          c = await bestCandidate(symbol, ctxm, now);
+        } catch {
+          continue;
+        }
+        if (!c) continue;
+        watch.push({ symbol, strat: c.strat, dir: c.dir, score: round(c.adj, 2) });
+        if (c.adj < ENTRY_MIN) continue;
+
+        if (c.earningsSoon) {
+          log(symbol, 'Évité', `Signal « ${STRAT_LABEL[c.strat]} », mais résultats d’entreprise dans moins de 36 h.`);
+          continue;
+        }
+
+        const sector = sectorOf(symbol);
+        if (account.portfolio.positions.filter((p) => sectorOf(p.symbol) === sector).length >= MAX_PER_SECTOR) continue;
+
+        const edge = brain.edge[symbol];
+        if (c.strat !== 'scalp' && c.strat !== 'event' && edge && edge.n >= 10 && edge.avgR < -0.15) {
+          log(symbol, 'Évité', `Sur ${symbol}, mes stratégies ont perdu en moyenne ${edge.avgR} R par trade dans l’historique.`);
+          brain.cooldown[symbol] = now + 6 * 3600_000;
+          continue;
+        }
+
+        // Levier : 1 par défaut, 2 et 3 seulement avec conviction, régime favorable et peu de repli.
+        let leverage = 1;
+        if (c.adj >= 0.8 && regime.maxLeverage >= 2 && macro.bias * c.dir > -0.5) leverage = 2;
+        if (c.adj >= 1.0 && regime.maxLeverage >= 3 && drawdown < 0.03 && brain.strat[c.strat].live.ewma >= 0) leverage = 3;
+        if (c.strat === 'scalp') leverage = Math.min(leverage, 2);
+        if (mins >= 900) leverage = 1;
+
+        const entry = c.price * (c.dir > 0 ? 1.0005 : 0.9995);
+        const riskPx = c.stopATR * c.atr;
+        const riskEUR = equity * BASE_RISK * riskMult * clamp(brain.strat[c.strat].w, 0.5, 1.5);
+        const openRisk = Object.values(brain.open).reduce((a, x) => a + (x.riskEUR ?? 0), 0);
+        if (openRisk + riskEUR > equity * MAX_OPEN_RISK) continue;
+
+        const byRisk = riskEUR / (riskPx * fx);
+        const byMargin = (equity * MAX_MARGIN_PCT * leverage) / (entry * fx);
+        const byCash = (account.portfolio.cashEUR * 0.9 * leverage) / (entry * fx);
+        const qty = Math.floor(Math.min(byRisk, byMargin, byCash));
+        if (qty < 1) continue;
+
+        const stop = entry - c.dir * riskPx;
+        const target = entry + c.dir * c.targetATR * c.atr;
+
+        placeOrder(symbol, c.dir > 0 ? 'ACHAT' : 'VENTE', qty, Number(stop.toFixed(2)), Number(target.toFixed(2)), leverage);
+        brain.open[symbol] = { t: now, strat: c.strat, tf: c.tf, dir: c.dir, leverage, riskPx, riskEUR, hold: c.hold, adj: round(c.adj, 2) };
+
+        log(
+          symbol,
+          `${c.dir > 0 ? 'Achat' : 'Vente à découvert'} ${qty} ×${leverage}`,
+          `${STRAT_LABEL[c.strat]} (${c.tf}), conviction ${round(c.adj, 2)} : ${c.why.slice(0, 4).join(' · ')}. Stop ${stop.toFixed(2)} · objectif ${target.toFixed(2)}.`,
+        );
+      }
+
+      status.watch = watch.sort((a, b) => b.score - a.score).slice(0, 8);
+    } catch (error) {
+      console.warn('Warren :', error.message);
+    }
+  }
+
+  setInterval(() => void cycle(), CYCLE_MS).unref();
+  setTimeout(() => void cycle(), 20_000).unref();
+  setTimeout(() => void runBacktest(), 45_000).unref();
+
+  return {
+    pseudo,
+    data,
+    publicView() {
+      const fx = currentFx();
+      const equity = totalEquityOf(account.portfolio, fx);
+      const { trades, wins, sumR, sumPnl, recent } = brain.stats;
+
+      return {
+        pseudo: rawPseudo,
+        equity,
+        cash: account.portfolio.cashEUR,
+        positions: account.portfolio.positions.map((p) => ({
+          symbol: p.symbol,
+          quantity: p.quantity,
+          averagePriceUSD: p.averagePriceUSD,
+          lastPriceUSD: p.lastPriceUSD,
+          leverage: p.leverage ?? 1,
+          strategy: STRAT_LABEL[brain.open[p.symbol]?.strat] ?? null,
+        })),
+        trades: account.portfolio.trades.length,
+        log: account.botLog,
+        macro: status.macro,
+        note: status.note,
+        lastRun: status.lastRun,
+        universe,
+        regime: status.regime,
+        watch: status.watch,
+        brain: {
+          generation: brain.generation,
+          trained: brain.trained,
+          lastBacktest: brain.lastBacktest,
+          backtesting: status.backtesting,
+          backtest: brain.backtest,
+          mc: brain.mc,
+          strategies: ALL_STRATS.map((s) => ({ id: s, label: STRAT_LABEL[s], ...brain.strat[s] })),
+          liveTrades: trades,
+          winRate: trades ? round((wins / trades) * 100, 0) : null,
+          avgR: trades ? round(sumR / trades, 2) : null,
+          pnlEUR: round(sumPnl, 0),
+          recentWinRate: recent.length ? round((recent.reduce((a, b) => a + b, 0) / recent.length) * 100, 0) : null,
+          drawdown: brain.peak ? round((1 - equity / brain.peak) * 100, 1) : 0,
+          halted: status.halted,
+          lessons: brain.lessons.slice(0, 12),
+          sentiment: round(status.sentiment.market, 2),
+          sentimentHits: status.sentiment.hits,
+          paused: Object.entries(brain.cooldown).filter(([, t]) => t > Date.now()).map(([k, t]) => ({ symbol: k, until: t })),
+        },
+      };
+    },
+  };
+}

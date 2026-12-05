@@ -1,4 +1,5 @@
 import type { Candle } from './shared';
+import type { Period } from './intervals';
 
 /* =========================================================
    SUPPORTS / RÉSISTANCES AUTOMATIQUES
@@ -16,8 +17,21 @@ export type AutoLevel = {
   strength: number;
 };
 
-export function computeAutoLevels(bars: Candle[], maxPerSide = 3): AutoLevel[] {
-  const data = bars.slice(-350);
+export function computeAutoLevels(bars: Candle[], maxPerSide = 3, period: Period = '1day'): AutoLevel[] {
+  const lookback: Record<Period, number> = {
+    '1min': 350,
+    '5min': 350,
+    '10min': 350,
+    '15min': 350,
+    '30min': 320,
+    '1h': 300,
+    '2h': 260,
+    '4h': 220,
+    '1day': 220,
+    '1week': 104,
+    '1month': 72,
+  };
+  const data = bars.slice(-lookback[period]);
   const n = data.length;
   if (n < 30) return [];
 

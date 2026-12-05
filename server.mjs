@@ -38,6 +38,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { registerExtras } from './extras.mjs';
+import { registerCalendar } from './calendar.mjs';
+import { startBot } from './bot.mjs';
 
 dotenv.config();
 
@@ -94,14 +97,19 @@ const SYMBOLS = [
 const SYMBOL_SET = new Set(SYMBOLS);
 
 const INTERVALS = {
+  '1min': { timeframe: '1Min', days: 12 },
   '5min': { timeframe: '5Min', days: 60 },
+  '10min': { timeframe: '10Min', days: 90 },
   '15min': { timeframe: '15Min', days: 150 },
-  '1h': { timeframe: '1Hour', days: 150 },
+  '30min': { timeframe: '30Min', days: 220 },
+  '1h': { timeframe: '1Hour', days: 300 },
+  '2h': { timeframe: '2Hour', days: 450 },
+  '4h': { timeframe: '4Hour', days: 800 },
   '1day': { timeframe: '1Day', years: 20 },
   '1week': { timeframe: '1Week', years: 20 },
   '1month': { timeframe: '1Month', years: 20 },
 };
-const INTRADAY = ['5min', '15min', '1h'];
+const INTRADAY = ['1min', '5min', '10min', '15min', '30min', '1h', '2h', '4h'];
 
 /* ---------------------------------------------------------
    OUTILS
@@ -568,8 +576,42 @@ async function fmpCloses(symbol) {
   return closes;
 }
 
+/** Clôtures journalières d'un indice via Yahoo (sans clé) : repli quand FMP refuse (offre gratuite). */
+async function yahooCloses(symbol) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1mo&interval=1d`;
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; TradingStation/1.0)' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  const data = await response.json().catch(() => null);
+  const result = data?.chart?.result?.[0];
+
+  if (!response.ok || !result?.timestamp) throw new Error(`Yahoo ${symbol} : erreur ${response.status}`);
+
+  const closes = new Map();
+  const values = result.indicators?.quote?.[0]?.close ?? [];
+
+  result.timestamp.forEach((ts, i) => {
+    const price = Number(values[i]);
+    if (price > 0) closes.set(new Date(ts * 1000).toISOString().slice(0, 10), price);
+  });
+
+  return closes;
+}
+
+async function indexCloses(symbol) {
+  if (FMP_KEY) {
+    try {
+      return await fmpCloses(symbol);
+    } catch {
+      // Offre FMP limitée : on passe à Yahoo.
+    }
+  }
+  return yahooCloses(symbol);
+}
+
 async function calibrateIndexFactors(now) {
-  if (!FMP_KEY || now < indexNextTry) return;
+  if (now < indexNextTry) return;
 
   indexNextTry = now + 2 * 3600_000; // en cas d'échec : nouvel essai dans 2 h
 
@@ -582,19 +624,19 @@ async function calibrateIndexFactors(now) {
 
   for (const [etf, cfg] of Object.entries(INDEX_ETFS)) {
     try {
-      const indexCloses = await fmpCloses(cfg.fmp);
+      const indexClosesMap = await indexCloses(cfg.fmp);
       const etfCloses = new Map(
         (etfBars[etf] ?? []).map((bar) => [bar.t.slice(0, 10), Number(bar.c)]),
       );
 
       // Dernière séance terminée présente dans les deux sources.
-      const day = [...indexCloses.keys()]
+      const day = [...indexClosesMap.keys()]
         .filter((d) => d < today && etfCloses.has(d))
         .sort()
         .pop();
       if (!day) continue;
 
-      const factor = indexCloses.get(day) / etfCloses.get(day);
+      const factor = indexClosesMap.get(day) / etfCloses.get(day);
 
       // Garde-fou : un facteur très éloigné de la valeur attendue est rejeté.
       if (!(factor > 0) || Math.abs(factor / cfg.fallback - 1) > 0.1) {
@@ -872,7 +914,7 @@ app.get('/healthz', (_req, res) => {
    ========================================================= */
 
 const STARTING_CASH = 100000;
-const LEVERAGES = [1, 2, 5, 10, 20, 50, 100, 200, 300, 500];
+const LEVERAGES = [1, 2, 3, 5, 10, 20, 50, 100, 200, 300, 500];
 const ORDER_TYPES = ['MARCHÉ', 'LIMITE', 'STOP', 'STOP-LIMITE'];
 
 const SPREAD_RATE = 0.0004;
@@ -889,6 +931,8 @@ const MAX_ORDERS = 400;
 const MAX_EQUITY_POINTS = 3000;
 const MAX_NOTICES = 100;
 const MAX_ACCOUNTS = 500;
+/* Comptes tenus par le serveur (robots) : pseudos interdits aux joueurs. */
+const BOT_PSEUDOS = new Set([(process.env.BOT_PSEUDO || 'Warren').trim().toLowerCase()]);
 const EPS = 1e-9;
 
 const askOf = (price) => price * (1 + HALF_SPREAD);
@@ -1655,6 +1699,7 @@ function buildLeaderboard(period, requester) {
       peak: Math.max(account.peakEquity ?? equity, equity),
       trades: account.portfolio.trades.length,
       since: account.createdAt,
+      bot: BOT_PSEUDOS.has(account.pseudo) || account.isBot === true,
     };
 
     const hidden = account.settings?.showInRanking === false;
@@ -1709,7 +1754,7 @@ function auth(req, res, next) {
   const locked = pinLockMinutes(pseudo);
   if (locked > 0) return bad(res, `Trop d’essais de PIN : réessaie dans ${locked} min.`, 429);
 
-  if (!checkPin(account, req.get('X-Pin'))) {
+  if (!account.pin || !checkPin(account, req.get('X-Pin'))) {
     if (account.pin) registerPinFailure(pseudo);
     return bad(res, 'Code PIN incorrect.', 401);
   }
@@ -1727,28 +1772,39 @@ app.post('/api/login', (req, res) => {
   }
 
   const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+  const create = req.body?.create === true;
+
+  if (!/^\d{4,12}$/.test(pin)) {
+    return res.status(400).json({ error: 'Le code PIN est obligatoire : 4 à 12 chiffres.', pinRequired: true });
+  }
+
   let account = accounts.get(pseudo);
   let created = false;
 
-  if (!account) {
+  if (create) {
+    if (account) return bad(res, 'Ce pseudo est déjà pris : choisis-en un autre ou connecte-toi.', 409);
     if (accounts.size >= MAX_ACCOUNTS) return bad(res, 'Nombre maximal de comptes atteint.', 403);
-    if (pin && !/^\d{4,12}$/.test(pin)) return bad(res, 'Le PIN doit contenir 4 à 12 chiffres.');
 
     account = freshAccount(pseudo, pin);
     accounts.set(pseudo, account);
     dirty.add(pseudo);
     created = true;
   } else {
+    if (!account) {
+      return bad(res, 'Compte introuvable : vérifie le pseudo ou crée un compte.', 404);
+    }
+
     const locked = pinLockMinutes(pseudo);
     if (locked > 0) return bad(res, `Trop d’essais de PIN : réessaie dans ${locked} min.`, 429);
 
-    if (!checkPin(account, pin)) {
-      if (account.pin && pin) registerPinFailure(pseudo);
-
-      return res.status(401).json({
-        error: account.pin && !pin ? 'Ce compte est protégé par un PIN.' : 'Code PIN incorrect.',
-        pinRequired: true,
-      });
+    if (!account.pin) {
+      // Ancien compte sans PIN : le PIN choisi maintenant le protège.
+      const salt = crypto.randomBytes(16).toString('hex');
+      account.pin = { salt, hash: hashPin(pin, salt) };
+      dirty.add(pseudo);
+    } else if (!checkPin(account, pin)) {
+      registerPinFailure(pseudo);
+      return res.status(401).json({ error: 'Code PIN incorrect.', pinRequired: true });
     }
 
     clearPinFailures(pseudo);
@@ -2065,8 +2121,28 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
    DÉMARRAGE
    --------------------------------------------------------- */
 
+registerExtras(app, { symbolSet: SYMBOL_SET, accounts, dirty, auth });
+registerCalendar(app, { symbolSet: SYMBOL_SET });
+
 await initStorage();
 await loadAccounts();
+
+const bot = startBot({
+  accounts, dirty, quoteCache, freshAccount, processAccount, newId, loadHistory,
+  symbolSet: SYMBOL_SET, getMarketStatus, currentFx, totalEquityOf,
+});
+
+app.get('/api/bot', (req, res) => sendJson(req, res, bot.publicView()));
+
+// Le moteur tourne aussi entre deux cycles de cours : le classement bouge toute la journée.
+setInterval(() => runEngine(), 20_000).unref();
+
+if (!pool) {
+  console.warn(
+    '⚠ STOCKAGE EN FICHIERS : sur un hébergeur gratuit le disque est effacé à chaque redémarrage ' +
+      'et les portefeuilles seront perdus. Définis DATABASE_URL (PostgreSQL gratuit : Neon ou Supabase) et lance « npm i pg ».',
+  );
+}
 await refreshFx();
 
 setInterval(() => void flushDirty(), 3000);

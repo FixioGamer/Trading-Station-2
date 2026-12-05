@@ -1,0 +1,434 @@
+/* =========================================================
+   CALENDRIER ÉCONOMIQUE + CALENDRIER DES RÉSULTATS
+   - Événements macro (NFP, CPI, Fed, BCE…) avec précédent, prévision, actuel,
+     jour et heure (heure de Paris côté interface).
+   - Sources : Financial Modeling Prep si FMP_API_KEY (donne aussi l'« actuel »),
+     sinon le calendrier hebdomadaire public de Faire Economy (précédent + prévision).
+     Dernier recours : horaires récurrents des grandes publications US (sans chiffres).
+   - Résultats d'entreprises (FMP uniquement) pour les valeurs du site.
+   - Fournit aussi un « biais macro » utilisé par le robot de trading.
+   ========================================================= */
+
+const UA = 'Mozilla/5.0 (compatible; TradingStation/1.0)';
+const TTL_MS = 5 * 60_000;
+
+const TITLES = [
+  [/non[- ]?farm.*(payroll|employment)|nfp/i, 'Créations d’emplois non agricoles (NFP)'],
+  [/adp.*employment/i, 'Emplois privés ADP'],
+  [/unemployment rate/i, 'Taux de chômage'],
+  [/unemployment claims|jobless claims/i, 'Inscriptions hebdomadaires au chômage'],
+  [/core cpi/i, 'Inflation CPI hors énergie et alimentation'],
+  [/\bcpi\b/i, 'Inflation (CPI)'],
+  [/core ppi/i, 'PPI de base'],
+  [/\bppi\b/i, 'Prix à la production (PPI)'],
+  [/core pce/i, 'Inflation PCE de base'],
+  [/pce/i, 'Inflation PCE'],
+  [/fomc.*(statement|minutes)|fed.*minutes/i, 'Fed : communiqué / minutes'],
+  [/fomc.*press|fed chair/i, 'Fed : conférence de presse'],
+  [/federal funds rate|fed.*interest rate|interest rate decision/i, 'Décision de taux'],
+  [/main refinancing|ecb.*rate/i, 'BCE : décision de taux'],
+  [/ecb.*press|lagarde/i, 'BCE : conférence de presse'],
+  [/retail sales/i, 'Ventes au détail'],
+  [/\bgdp\b/i, 'PIB'],
+  [/ism manufacturing/i, 'ISM manufacturier'],
+  [/ism services|non-manufacturing/i, 'ISM services'],
+  [/pmi/i, 'Indice PMI'],
+  [/consumer (confidence|sentiment)/i, 'Confiance des consommateurs'],
+  [/crude oil inventories/i, 'Stocks de pétrole brut'],
+  [/durable goods/i, 'Commandes de biens durables'],
+  [/housing starts|building permits/i, 'Mises en chantier / permis de construire'],
+  [/jolts|job openings/i, 'Offres d’emploi (JOLTS)'],
+  [/trade balance/i, 'Balance commerciale'],
+  [/industrial production/i, 'Production industrielle'],
+  [/average hourly earnings/i, 'Salaire horaire moyen'],
+];
+
+function frTitle(title) {
+  for (const [re, fr] of TITLES) {
+    if (re.test(title)) {
+      const period = /\b(m\/m|q\/q|y\/y)\b/i.exec(title);
+      return period ? `${fr} (${period[1].toLowerCase()})` : fr;
+    }
+  }
+  return title;
+}
+
+/** Sens d'une publication pour les actions : +1 = un chiffre plus haut que prévu est favorable. */
+function polarity(title) {
+  if (/unemployment|jobless|claims/i.test(title)) return -1;
+  if (/cpi|ppi|pce|inflation|hourly earnings|interest rate|federal funds|refinancing/i.test(title)) return -1;
+  if (/payroll|employment|gdp|retail|ism|pmi|confidence|sentiment|production|durable|housing|jolts/i.test(title)) return 1;
+  return 0;
+}
+
+const toNumber = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const m = /-?\d+(?:[.,]\d+)?/.exec(String(value).replace(/\s/g, ''));
+  if (!m) return null;
+  let n = Number(m[0].replace(',', '.'));
+  if (/k/i.test(String(value))) n *= 1e3;
+  if (/m/i.test(String(value)) && !/%/.test(String(value))) n *= 1e6;
+  if (/b/i.test(String(value))) n *= 1e9;
+  return Number.isFinite(n) ? n : null;
+};
+
+const COUNTRY_TO_CCY = { US: 'USD', EU: 'EUR', EA: 'EUR', DE: 'EUR', FR: 'EUR', IT: 'EUR', ES: 'EUR', GB: 'GBP', UK: 'GBP', JP: 'JPY', CN: 'CNY', CA: 'CAD', CH: 'CHF', AU: 'AUD', NZ: 'NZD' };
+
+function impactOf(value) {
+  const v = String(value || '').toLowerCase();
+  if (v.startsWith('high')) return 'high';
+  if (v.startsWith('med')) return 'medium';
+  if (v.startsWith('low')) return 'low';
+  return 'low';
+}
+
+/* ---------------------------------------------------------
+   SOURCES
+   --------------------------------------------------------- */
+
+async function getJson(url, timeout = 9000) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+const ymd = (d) => d.toISOString().slice(0, 10);
+
+async function fromFmp(from, to) {
+  const key = process.env.FMP_API_KEY;
+  if (!key) return [];
+  const data = await getJson(
+    `https://financialmodelingprep.com/stable/economic-calendar?from=${from}&to=${to}&apikey=${key}`,
+  );
+  if (!Array.isArray(data)) return [];
+  return data
+    .map((e) => {
+      const t = Date.parse(`${String(e.date).replace(' ', 'T')}Z`);
+      const impact = impactOf(e.impact);
+      if (!Number.isFinite(t) || impact === 'low') return null;
+      const currency = e.currency || COUNTRY_TO_CCY[e.country] || e.country || '';
+      return {
+        id: `fmp|${e.date}|${e.event}|${e.country}`,
+        time: t,
+        currency,
+        title: String(e.event),
+        raw: String(e.event),
+        impact,
+        previous: e.previous ?? null,
+        forecast: e.estimate ?? null,
+        actual: e.actual ?? null,
+      };
+    })
+    .filter(Boolean);
+}
+
+async function fromFaire() {
+  const out = [];
+  for (const week of ['thisweek', 'nextweek']) {
+    try {
+      const data = await getJson(`https://nfs.faireconomy.media/ff_calendar_${week}.json`);
+      if (!Array.isArray(data)) continue;
+      for (const e of data) {
+        const t = Date.parse(e.date);
+        const impact = impactOf(e.impact);
+        if (!Number.isFinite(t) || impact === 'low' || /holiday/i.test(e.impact || '')) continue;
+        out.push({
+          id: `ff|${e.date}|${e.title}|${e.country}`,
+          time: t,
+          currency: e.country || '',
+          title: String(e.title),
+          raw: String(e.title),
+          impact,
+          previous: e.previous || null,
+          forecast: e.forecast || null,
+          actual: e.actual || null,
+        });
+      }
+    } catch (error) {
+      console.warn(`Calendrier ${week} indisponible :`, error.message);
+    }
+  }
+  return out;
+}
+
+/** Dernier recours : horaires récurrents, sans chiffres. */
+function recurring(now) {
+  const out = [];
+  const base = new Date(now);
+  base.setUTCHours(0, 0, 0, 0);
+  for (let i = -1; i < 14; i++) {
+    const d = new Date(base.getTime() + i * 86400_000);
+    const dow = d.getUTCDay();
+    const mk = (hhmmUtc, title, impact) => {
+      const [h, m] = hhmmUtc.split(':').map(Number);
+      const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, m);
+      out.push({ id: `rec|${t}|${title}`, time: t, currency: 'USD', title, raw: title, impact, previous: null, forecast: null, actual: null, estimated: true });
+    };
+    if (dow === 4) mk('13:30', 'Unemployment Claims', 'medium');
+    if (dow === 5 && d.getUTCDate() <= 7) mk('13:30', 'Non-Farm Employment Change (NFP)', 'high');
+  }
+  return out;
+}
+
+
+/* ---------------------------------------------------------
+   VALEURS « ACTUEL » MANQUANTES : FRED (Réserve fédérale de St. Louis)
+   Clé gratuite : https://fred.stlouisfed.org/docs/api/api_key.html
+   puis FRED_API_KEY dans le .env. Sans clé, rien ne change.
+   Les valeurs sont ajoutées automatiquement quelques minutes après la
+   publication, même si personne n'est connecté.
+   --------------------------------------------------------- */
+
+const fredCache = new Map(); // série -> { at, obs }
+
+async function fredObs(series) {
+  const key = process.env.FRED_API_KEY;
+  if (!key) return [];
+  const hit = fredCache.get(series);
+  if (hit && Date.now() - hit.at < 8 * 60_000) return hit.obs;
+
+  try {
+    const data = await getJson(
+      `https://api.stlouisfed.org/fred/series/observations?series_id=${series}&api_key=${encodeURIComponent(key)}&file_type=json&sort_order=desc&limit=16`,
+    );
+    const obs = (data.observations ?? [])
+      .map((o) => ({ date: o.date, value: Number(o.value) }))
+      .filter((o) => Number.isFinite(o.value));
+    fredCache.set(series, { at: Date.now(), obs });
+    return obs;
+  } catch (error) {
+    console.warn(`FRED ${series} indisponible :`, error.message);
+    return hit?.obs ?? [];
+  }
+}
+
+const fmtPct = (v) => `${(Math.round(v * 10) / 10).toFixed(1)}%`;
+const monthIndex = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+
+/** Règles : série FRED, transformation, et contrôle de fraîcheur de la dernière observation. */
+const FRED_RULES = [
+  { re: /non-?farm.*(payroll|employment)/i, series: 'PAYEMS', kind: 'diffK', monthly: true },
+  { re: /^unemployment rate/i, series: 'UNRATE', kind: 'level%', monthly: true },
+  { re: /unemployment claims|jobless claims/i, series: 'ICSA', kind: 'levelK', weekly: true },
+  { re: /core cpi/i, series: 'CPILFESL', kind: 'pct', monthly: true },
+  { re: /\bcpi\b/i, series: 'CPIAUCSL', kind: 'pct', monthly: true },
+  { re: /retail sales/i, series: 'RSAFS', kind: 'pct', monthly: true, notRe: /core|ex /i },
+  { re: /\bgdp\b/i, series: 'A191RL1Q225SBEA', kind: 'level%', quarterly: true },
+];
+
+function compute(rule, obs, yoy, at = 0) {
+  const o = obs.slice(at);
+  if (rule.kind === 'diffK') return o.length >= 2 ? `${Math.round(o[0].value - o[1].value)}K` : null;
+  if (rule.kind === 'level%') return o.length ? fmtPct(o[0].value) : null;
+  if (rule.kind === 'levelK') return o.length ? `${Math.round(o[0].value / 1000)}K` : null;
+  if (rule.kind === 'pct') {
+    const back = yoy ? 12 : 1;
+    return o.length > back ? fmtPct((o[0].value / o[back].value - 1) * 100) : null;
+  }
+  return null;
+}
+
+async function fillFromFred(events, now) {
+  if (!process.env.FRED_API_KEY) return events;
+
+  for (const e of events) {
+    if (e.currency !== 'USD') continue;
+    if (e.time > now - 90_000 || now - e.time > 4 * 86400_000) continue;
+    if (e.actual) continue;
+
+    const rule = FRED_RULES.find((r) => r.re.test(e.raw) && !(r.notRe && r.notRe.test(e.raw)));
+    if (!rule) continue;
+
+    const obs = await fredObs(rule.series);
+    if (obs.length < 3) continue;
+
+    // L'observation la plus récente doit correspondre à cette publication, sinon FRED n'est pas encore à jour.
+    const latest = obs[0].date;
+    const eventMonth = monthIndex(new Date(e.time).toISOString());
+    const fresh = rule.monthly
+      ? monthIndex(latest) === eventMonth - 1
+      : rule.weekly
+        ? e.time - Date.parse(latest) < 12 * 86400_000 && e.time > Date.parse(latest)
+        : e.time - Date.parse(latest) > 25 * 86400_000 && e.time - Date.parse(latest) < 140 * 86400_000;
+    if (!fresh) continue;
+
+    const yoy = /y\/y/i.test(e.raw);
+    const actual = compute(rule, obs, yoy, 0);
+    if (!actual) continue;
+
+    e.actual = actual;
+    e.actualSource = 'FRED';
+    if (!e.previous) e.previous = compute(rule, obs, yoy, 1);
+  }
+
+  return events;
+}
+
+let cache = { at: 0, events: [], source: '' };
+let inflight = null;
+
+export async function loadCalendar() {
+  if (Date.now() - cache.at < TTL_MS && cache.events.length) return cache;
+  if (inflight) return inflight;
+
+  inflight = (async () => {
+    const now = Date.now();
+    const from = ymd(new Date(now - 2 * 86400_000));
+    const to = ymd(new Date(now + 14 * 86400_000));
+    let events = [];
+    let source = '';
+
+    try {
+      events = await fromFmp(from, to);
+      if (events.length) source = 'Financial Modeling Prep';
+    } catch (error) {
+      console.warn('Calendrier FMP indisponible :', error.message);
+    }
+
+    if (!events.length) {
+      events = await fromFaire();
+      if (events.length) source = 'Faire Economy (précédent et prévision)';
+    }
+
+    if (!events.length) {
+      events = recurring(now);
+      source = 'Horaires récurrents (chiffres indisponibles)';
+    }
+
+    await fillFromFred(events, now);
+    events.sort((a, b) => a.time - b.time);
+    cache = { at: Date.now(), events: events.slice(0, 500), source };
+    return cache;
+  })().finally(() => {
+    inflight = null;
+  });
+
+  return inflight;
+}
+
+/* ---------------------------------------------------------
+   RÉSULTATS D'ENTREPRISES
+   --------------------------------------------------------- */
+
+let earnCache = { at: 0, list: [], source: '' };
+
+export async function loadEarnings(symbolSet) {
+  if (Date.now() - earnCache.at < 30 * 60_000) return earnCache;
+  const key = process.env.FMP_API_KEY;
+  if (!key) {
+    earnCache = { at: Date.now(), list: [], source: 'FMP_API_KEY manquante : résultats indisponibles' };
+    return earnCache;
+  }
+  try {
+    const now = Date.now();
+    const data = await getJson(
+      `https://financialmodelingprep.com/stable/earnings-calendar?from=${ymd(new Date(now - 4 * 86400_000))}&to=${ymd(new Date(now + 21 * 86400_000))}&apikey=${key}`,
+      15000,
+    );
+    const list = (Array.isArray(data) ? data : [])
+      .filter((e) => symbolSet.has(String(e.symbol).toUpperCase()))
+      .map((e) => ({
+        symbol: String(e.symbol).toUpperCase(),
+        time: Date.parse(`${e.date}T12:00:00Z`),
+        epsEstimated: e.epsEstimated ?? null,
+        epsActual: e.epsActual ?? null,
+        revenueEstimated: e.revenueEstimated ?? null,
+        revenueActual: e.revenueActual ?? null,
+      }))
+      .sort((a, b) => a.time - b.time);
+    earnCache = { at: Date.now(), list, source: 'Financial Modeling Prep' };
+  } catch (error) {
+    console.warn('Résultats FMP indisponibles :', error.message);
+    earnCache = { at: Date.now() - 25 * 60_000, list: earnCache.list, source: 'Indisponible' };
+  }
+  return earnCache;
+}
+
+/* ---------------------------------------------------------
+   BIAIS UTILISÉS PAR LE ROBOT
+   --------------------------------------------------------- */
+
+/**
+ * Biais macro entre -1 (défavorable aux actions) et +1 (favorable), issu des
+ * publications US récentes (surprise = actuel − prévision, puis atténuation
+ * sur 3 h), et drapeau « événement important imminent ».
+ */
+export function macroState(events, now = Date.now()) {
+  let bias = 0;
+  const reasons = [];
+  let imminent = null;
+
+  for (const e of events) {
+    if (e.currency !== 'USD') continue;
+
+    if (e.impact === 'high' && e.time > now && e.time - now <= 20 * 60_000) {
+      imminent = e;
+    }
+
+    const age = now - e.time;
+    if (age < 0 || age > 3 * 3600_000) continue;
+
+    const actual = toNumber(e.actual);
+    const forecast = toNumber(e.forecast);
+    const pol = polarity(e.raw);
+    if (actual === null || forecast === null || pol === 0) continue;
+
+    const scale = Math.max(Math.abs(forecast), 1e-9);
+    const surprise = (actual - forecast) / scale;
+    if (Math.abs(surprise) < 0.01) continue;
+
+    const decay = 1 - age / (3 * 3600_000);
+    const weight = e.impact === 'high' ? 1 : 0.5;
+    const contrib = Math.max(-1, Math.min(1, surprise * 8)) * pol * weight * decay;
+    bias += contrib;
+    reasons.push(
+      `${e.title} : ${e.actual} vs ${e.forecast} prévu → ${contrib >= 0 ? 'favorable' : 'défavorable'} aux actions`,
+    );
+  }
+
+  return { bias: Math.max(-1, Math.min(1, bias)), reasons, imminent };
+}
+
+/** Biais par valeur : surprise de BPA récente (±) et résultats imminents (à éviter). */
+export function earningsState(list, symbol, now = Date.now()) {
+  let bias = 0;
+  let soon = null;
+  const reasons = [];
+
+  for (const e of list) {
+    if (e.symbol !== symbol) continue;
+
+    if (e.time > now && e.time - now < 36 * 3600_000) soon = e;
+
+    const age = now - e.time;
+    if (age >= 0 && age < 3 * 86400_000 && e.epsActual !== null && e.epsEstimated !== null) {
+      const est = Math.abs(Number(e.epsEstimated)) || 0.01;
+      const surprise = (Number(e.epsActual) - Number(e.epsEstimated)) / est;
+      if (Math.abs(surprise) >= 0.03) {
+        bias += Math.max(-1, Math.min(1, surprise * 4));
+        reasons.push(`${symbol} : BPA ${e.epsActual} vs ${e.epsEstimated} attendu`);
+      }
+    }
+  }
+
+  return { bias: Math.max(-1, Math.min(1, bias)), soon, reasons };
+}
+
+export function registerCalendar(app, { symbolSet }) {
+  app.get('/api/calendar', async (_req, res) => {
+    try {
+      const { events, source } = await loadCalendar();
+      res.set('Cache-Control', 'no-store').json({ events, source, now: Date.now() });
+    } catch (error) {
+      res.status(502).json({ error: `Calendrier indisponible : ${error.message}` });
+    }
+  });
+
+  app.get('/api/earnings', async (_req, res) => {
+    const data = await loadEarnings(symbolSet);
+    res.set('Cache-Control', 'no-store').json({ earnings: data.list, source: data.source, now: Date.now() });
+  });
+}
