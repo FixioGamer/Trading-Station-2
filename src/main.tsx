@@ -4,7 +4,7 @@ import './index.css'
 import App from './App.tsx'
 import Intro from './Intro'
 import StationAI from './StationAI'
-import './Pro.css'
+import './pro.css'
 
 const INTRO_KEY = 'ts-intro-seen';
 
