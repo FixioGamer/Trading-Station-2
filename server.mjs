@@ -39,7 +39,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './calendar.mjs';
+import { registerCalendar } from './Calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { startBot } from './bot.mjs';
 import { startUserBots } from './userbots.mjs';
