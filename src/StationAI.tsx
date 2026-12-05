@@ -21,7 +21,7 @@ import {
 
 import NewsModal from './NewsModal';
 import CalendarModal from './CalendarModal';
-import { AccountPanel } from './Accountpanel';
+import { AccountPanel, RestoreBanner, useBackup } from './Accountpanel';
 
 const SESSION_KEY = 'trading-station-session';
 const INDEX_LABEL: Record<string, string> = {
@@ -1226,6 +1226,7 @@ export default function StationAI() {
   const session = useSession();
   const account = useAccount(session);
   const bot = useBot(session);
+  const backup = useBackup(session);
   const chartSymbol = useChartSymbol();
 
   const [open, setOpen] = useState(false);
@@ -1268,6 +1269,8 @@ export default function StationAI() {
         botOn={bot.cfg.enabled}
         loggedIn={Boolean(session)}
       />
+
+      <RestoreBanner backup={backup} />
 
       {calOpen && <CalendarModal onClose={() => setCalOpen(false)} />}
 
@@ -1341,7 +1344,7 @@ export default function StationAI() {
                   )}
                   {tab === 'entreprise' && <CompanyPanel symbol={symbol} bars={bars} />}
                   {tab === 'robot' && <BotPanel bot={bot} account={account} />}
-                  {tab === 'compte' && <AccountPanel session={session} backup={{} as never} />}
+                  {tab === 'compte' && <AccountPanel session={session} backup={backup} />}
                 </div>
               </aside>
             </>
