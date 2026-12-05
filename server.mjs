@@ -39,7 +39,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
-import { registercalendar } from './calendar.mjs';
+import { registerCalendar } from './calendar.mjs';
 import { startBot } from './bot.mjs';
 
 dotenv.config();
@@ -2122,7 +2122,7 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
    --------------------------------------------------------- */
 
 registerExtras(app, { symbolSet: SYMBOL_SET, accounts, dirty, auth });
-registercalendar(app, { symbolSet: SYMBOL_SET });
+registerCalendar(app, { symbolSet: SYMBOL_SET });
 
 await initStorage();
 await loadAccounts();
@@ -2156,7 +2156,7 @@ async function shutdown() {
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 
-app.listen(PORT, '0.0.0.0', () => {
+app.listen(PORT, () => {
   console.log(
     `Serveur lancé sur http://localhost:${PORT} · mode ${MODE} (flux ${FEED.toUpperCase()}` +
       `${DELAY_MINUTES ? `, retard historique ${DELAY_MINUTES} min` : ''}) · ` +

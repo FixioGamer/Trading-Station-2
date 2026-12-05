@@ -36,7 +36,7 @@ import crypto from 'node:crypto';
 import {
   STRATEGIES, SWING_STRATEGIES, simulate, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './Engine.mjs';
+} from './engine.mjs';
 import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 
