@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from 'react';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -185,8 +194,6 @@ function PriceEdit({
   const asText = value !== undefined ? String(Number(value.toFixed(4))) : '';
   const [text, setText] = useState(asText);
 
-  useEffect(() => setText(asText), [asText]);
-
   const commit = () => {
     if (text.trim() === '') {
       if (value !== undefined) onCommit(undefined);
@@ -271,14 +278,14 @@ function IndicatorPane({
   def,
   data,
   bars,
-  mainChart,
+  mainChartRef,
   mainVersion,
   onRemove,
 }: {
   def: IndicatorDef;
   data: Record<string, number[]>;
   bars: Candle[];
-  mainChart: IChartApi | null;
+  mainChartRef: RefObject<IChartApi | null>;
   mainVersion: number;
   onRemove: () => void;
 }) {
@@ -350,6 +357,8 @@ function IndicatorPane({
 
     let unsubscribe = () => {};
 
+    const mainChart = mainChartRef.current;
+
     if (mainChart) {
       const sync = (logical: LogicalRange | null) => {
         if (logical) chart.timeScale().setVisibleLogicalRange(logical);
@@ -374,7 +383,7 @@ function IndicatorPane({
       stopWatching();
       chart.remove();
     };
-  }, [def, data, bars, mainChart, mainVersion]);
+  }, [def, data, bars, mainChartRef, mainVersion]);
 
   return (
     <div className="sub-section">
@@ -739,7 +748,7 @@ function App() {
   const lastBar = bars.length ? bars[bars.length - 1] : undefined;
 
   const selectedQuote = quoteCache[selectedAsset.symbol];
-  const currentLevels = levels[selectedAsset.symbol] ?? [];
+  const currentLevels = useMemo(() => levels[selectedAsset.symbol] ?? [], [levels, selectedAsset.symbol]);
 
   const autoLevels = useMemo(
     () => (showAutoSR ? computeAutoLevels(bars, 3, period) : []),
@@ -924,13 +933,14 @@ function App() {
   const historyOrders = portfolio.orders.filter((order) => order.status !== 'EN ATTENTE');
   const totalPnL = metrics.totalEquity - STARTING_CASH;
 
-  // Références synchronisées à chaque rendu.
-  sessionRef.current = session;
-  quoteCacheRef.current = quoteCache;
-  chartDataRef.current = chartData;
-  marketOpenRef.current = market.open;
-  periodRef.current = period;
-  barsRef.current = bars;
+  useLayoutEffect(() => {
+    sessionRef.current = session;
+    quoteCacheRef.current = quoteCache;
+    chartDataRef.current = chartData;
+    marketOpenRef.current = market.open;
+    periodRef.current = period;
+    barsRef.current = bars;
+  }, [session, quoteCache, chartData, market.open, period, bars]);
 
   /* ---------- notifications ---------- */
 
@@ -3173,7 +3183,7 @@ function App() {
                     def={def}
                     data={data}
                     bars={bars}
-                    mainChart={mainChartRef.current}
+                    mainChartRef={mainChartRef}
                     mainVersion={mainVersion}
                     onRemove={() => toggleIndicator(def.id)}
                   />
@@ -3539,6 +3549,7 @@ function App() {
                           </td>
                           <td>
                             <PriceEdit
+                              key={`${position.symbol}:stop:${position.stopLoss ?? 'none'}`}
                               value={position.stopLoss}
                               placeholder="Aucun"
                               label={`Stop-loss ${position.symbol}`}
@@ -3550,6 +3561,7 @@ function App() {
                           </td>
                           <td>
                             <PriceEdit
+                              key={`${position.symbol}:trailing:${position.trailingPct ?? 'none'}`}
                               value={position.trailingPct}
                               placeholder="Aucun"
                               label={`Stop suiveur en pourcentage ${position.symbol}`}
@@ -3558,6 +3570,7 @@ function App() {
                           </td>
                           <td>
                             <PriceEdit
+                              key={`${position.symbol}:take-profit:${position.takeProfit ?? 'none'}`}
                               value={position.takeProfit}
                               placeholder="Aucun"
                               label={`Take-profit ${position.symbol}`}

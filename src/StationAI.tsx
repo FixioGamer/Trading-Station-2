@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
-import { analyze, sizePosition, type Analysis } from './analyst';
+import { analyze, sizePosition, type Analysis } from './Analyst';
 import {
   ASSETS,
   ASSET_SYMBOLS,
@@ -21,7 +21,7 @@ import {
 
 import NewsModal from './NewsModal';
 import CalendarModal from './CalendarModal';
-import { AccountPanel, RestoreBanner, useBackup } from './AccountPanel';
+import { AccountPanel } from './Accountpanel';
 
 const SESSION_KEY = 'trading-station-session';
 const INDEX_LABEL: Record<string, string> = {
@@ -731,7 +731,7 @@ function AnalystPanel({
       <div className="ai-card">
         <h4 className="ai-sub">Pourquoi ce verdict</h4>
         <ul className="ai-signals">
-          {analysis.signals.map((signal: { name: string; points: number; text: string }) => (
+          {analysis.signals.map((signal) => (
             <li key={signal.name}>
               <b className={signal.points > 0 ? 'pos' : signal.points < 0 ? 'neg' : ''}>
                 {signal.points > 0 ? '+' : ''}
@@ -1226,7 +1226,6 @@ export default function StationAI() {
   const session = useSession();
   const account = useAccount(session);
   const bot = useBot(session);
-  const backup = useBackup(session);
   const chartSymbol = useChartSymbol();
 
   const [open, setOpen] = useState(false);
@@ -1269,8 +1268,6 @@ export default function StationAI() {
         botOn={bot.cfg.enabled}
         loggedIn={Boolean(session)}
       />
-
-      <RestoreBanner backup={backup} />
 
       {calOpen && <CalendarModal onClose={() => setCalOpen(false)} />}
 
@@ -1344,7 +1341,7 @@ export default function StationAI() {
                   )}
                   {tab === 'entreprise' && <CompanyPanel symbol={symbol} bars={bars} />}
                   {tab === 'robot' && <BotPanel bot={bot} account={account} />}
-                  {tab === 'compte' && <AccountPanel session={session} backup={backup} />}
+                  {tab === 'compte' && <AccountPanel session={session} backup={{} as never} />}
                 </div>
               </aside>
             </>

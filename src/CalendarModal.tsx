@@ -132,7 +132,7 @@ export default function CalendarModal({ onClose, initialTab = 'calendrier' }: { 
   const [bot, setBot] = useState<BotView | null>(null);
   const [onlyHigh, setOnlyHigh] = useState(false);
   const [currency, setCurrency] = useState('ALL');
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
