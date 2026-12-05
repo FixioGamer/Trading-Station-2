@@ -41,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
 import { registerCalendar } from './Calendar.mjs';
 import { registerIndices } from './indices.mjs';
-import { startBot } from './bot.mjs';
+import { startBot } from './Bot.mjs';
 import { startUserBots } from './userbots.mjs';
 
 dotenv.config();
