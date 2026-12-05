@@ -40,7 +40,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
 import { registerCalendar } from './Calendar.mjs';
-import { startBot } from './bot.mjs';
+import { startBot } from './Bot.mjs';
 
 dotenv.config();
 
