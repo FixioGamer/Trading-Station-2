@@ -1314,3 +1314,45 @@ body {
 .mini-bar b{display:block;height:100%;background:var(--accent,#d9ab55)}
 .bot-note.warn{color:#e0a458;background:rgba(224,164,88,.1);padding:8px 10px;border-radius:6px}
 @media (max-width:700px){.strat-row{grid-template-columns:1fr 1fr}}
+
+/* Actualités façon site boursier : onglets soulignés, fil groupé par jour, heure à gauche */
+.zb-news{width:min(960px,96vw)}
+.zb-tabs{display:flex;gap:2px;border-bottom:1px solid var(--line,rgba(255,255,255,.12));margin:0 0 6px;overflow-x:auto}
+.zb-tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted,#8d8a80);padding:10px 14px;font-weight:600;font-size:13.5px;cursor:pointer;white-space:nowrap}
+.zb-tabs button:hover{color:var(--text,#eee)}
+.zb-tabs button.on{color:var(--accent,#d9ab55);border-bottom-color:var(--accent,#d9ab55)}
+.zb-day{margin:14px 0 4px;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted,#8d8a80);text-transform:capitalize}
+.zb-item{border-bottom:1px solid var(--line,rgba(255,255,255,.07))}
+.zb-row{display:grid;grid-template-columns:78px 1fr auto;gap:12px;align-items:start;width:100%;text-align:left;background:none;border:0;color:inherit;padding:10px 6px;cursor:pointer}
+.zb-row:hover{background:rgba(255,255,255,.035)}
+.zb-time{display:flex;flex-direction:column;line-height:1.25}
+.zb-time b{font-size:13px;font-variant-numeric:tabular-nums}
+.zb-time small{font-size:10.5px;color:var(--muted,#8d8a80)}
+.zb-time.fresh b{color:var(--accent,#d9ab55)}
+.zb-title{font-size:14px;line-height:1.4;font-weight:500}
+.zb-item.open .zb-title{font-weight:650}
+.zb-meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.zb-cat{font-size:10.5px;padding:2px 7px;border-radius:10px;font-weight:600;background:rgba(255,255,255,.08)}
+.zb-cat.geo{color:#e08a7a;background:rgba(224,138,122,.12)}
+.zb-cat.macro{color:#7fb6d9;background:rgba(127,182,217,.12)}
+.zb-cat.micro{color:#8fd19e;background:rgba(143,209,158,.12)}
+.zb-item .news-body{padding:4px 8px 14px 96px}
+@media (max-width:700px){.zb-row{grid-template-columns:58px 1fr}.zb-meta{grid-column:2;justify-content:flex-start}.zb-item .news-body{padding-left:8px}}
+
+/* Bandeau des indices : 10 tuiles en points réels (US, futures, Europe, Asie) */
+.index-strip{grid-template-columns:repeat(auto-fill,minmax(168px,1fr))!important;gap:10px!important}
+.index-tile{padding:11px 13px!important}
+.index-tile:disabled{opacity:1;cursor:default}
+.index-tile .index-name{font-size:11.5px;color:var(--muted,#8d8a80);text-transform:uppercase;letter-spacing:.04em}
+
+/* Conseils du robot */
+.signal-row{display:grid;grid-template-columns:62px 1fr auto;gap:4px 10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line,rgba(255,255,255,.07))}
+.signal-row small{grid-column:1 / 3;font-size:11.5px}
+.signal-row .btn{grid-row:1 / 3;grid-column:3}
+
+/* Intervalles supplémentaires + supports/résistances par échelle de temps */
+.period-more{background:transparent;border:1px solid var(--border,rgba(255,255,255,.14));color:var(--muted,#8d8a80);border-radius:8px;padding:5px 8px;font-size:12.5px;margin-left:6px;cursor:pointer}
+.period-more.on{color:var(--accent,#d9ab55);border-color:var(--accent,#d9ab55)}
+.sr-group{margin:8px 0 10px}
+.sr-group h4{margin:0 0 4px;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted,#8d8a80)}
+.sr-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}

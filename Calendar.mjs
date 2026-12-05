@@ -127,7 +127,7 @@ async function fromFmp(from, to) {
 
 async function fromFaire() {
   const out = [];
-  for (const week of ['thisweek', 'nextweek']) {
+  for (const week of ['lastweek', 'thisweek', 'nextweek']) {
     try {
       const data = await getJson(`https://nfs.faireconomy.media/ff_calendar_${week}.json`);
       if (!Array.isArray(data)) continue;
@@ -159,7 +159,7 @@ function recurring(now) {
   const out = [];
   const base = new Date(now);
   base.setUTCHours(0, 0, 0, 0);
-  for (let i = -1; i < 14; i++) {
+  for (let i = -9; i < 14; i++) {
     const d = new Date(base.getTime() + i * 86400_000);
     const dow = d.getUTCDay();
     const mk = (hhmmUtc, title, impact) => {
@@ -236,7 +236,7 @@ async function fillFromFred(events, now) {
 
   for (const e of events) {
     if (e.currency !== 'USD') continue;
-    if (e.time > now - 90_000 || now - e.time > 4 * 86400_000) continue;
+    if (e.time > now - 90_000 || now - e.time > 12 * 86400_000) continue;
     if (e.actual) continue;
 
     const rule = FRED_RULES.find((r) => r.re.test(e.raw) && !(r.notRe && r.notRe.test(e.raw)));
@@ -267,6 +267,27 @@ async function fillFromFred(events, now) {
   return events;
 }
 
+/** Publication hebdomadaire sans valeur « actuel » : la publication suivante donne le « précédent » = cette valeur. */
+function deduceActuals(events, now) {
+  const byTitle = new Map();
+  for (const e of events) {
+    const k = `${e.currency}|${e.raw}`;
+    if (!byTitle.has(k)) byTitle.set(k, []);
+    byTitle.get(k).push(e);
+  }
+  for (const list of byTitle.values()) {
+    list.sort((a, b) => a.time - b.time);
+    for (let i = 0; i < list.length - 1; i++) {
+      const e = list[i];
+      const next = list[i + 1];
+      if (e.time < now - 90_000 && !e.actual && next.previous && next.time - e.time < 9 * 86400_000) {
+        e.actual = next.previous;
+        e.actualSource = 'déduit de la publication suivante';
+      }
+    }
+  }
+}
+
 let cache = { at: 0, events: [], source: '' };
 let inflight = null;
 
@@ -276,7 +297,7 @@ export async function loadCalendar() {
 
   inflight = (async () => {
     const now = Date.now();
-    const from = ymd(new Date(now - 2 * 86400_000));
+    const from = ymd(new Date(now - 9 * 86400_000));
     const to = ymd(new Date(now + 14 * 86400_000));
     let events = [];
     let source = '';
@@ -299,6 +320,7 @@ export async function loadCalendar() {
     }
 
     await fillFromFred(events, now);
+    deduceActuals(events, now);
     events.sort((a, b) => a.time - b.time);
     cache = { at: Date.now(), events: events.slice(0, 500), source };
     return cache;
@@ -418,6 +440,9 @@ export function earningsState(list, symbol, now = Date.now()) {
 }
 
 export function registerCalendar(app, { symbolSet }) {
+  // Préchauffage : le calendrier est déjà prêt quand la première personne ouvre l'onglet.
+  setTimeout(() => void loadCalendar().catch(() => {}), 2000).unref();
+  setInterval(() => void loadCalendar().catch(() => {}), 4 * 60_000).unref();
   app.get('/api/calendar', async (_req, res) => {
     try {
       const { events, source } = await loadCalendar();

@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -32,8 +23,15 @@ import {
   type IndicatorDef,
   type IndicatorPrefs,
 } from './indicators';
-import { INITIAL_VISIBLE, INTRADAY, PERIODS, type Period } from './intervals';
-import { computeAutoLevels } from './autoLevels';
+import { INITIAL_VISIBLE, INTRADAY, MORE_PERIODS, PERIODS, type Period } from './intervals';
+import { computeAutoLevels, type AutoLevel, type LevelTf } from './autoLevels';
+
+const TF_STYLE: Record<LevelTf, { label: string; short: string; support: string; resistance: string; width: 1 | 2 | 3; dash: 'solid' | 'dashed' | 'dotted' }> = {
+  month: { label: 'Mensuels', short: 'Mois', support: 'rgba(167,139,250,0.95)', resistance: 'rgba(167,139,250,0.95)', width: 3, dash: 'solid' },
+  week: { label: 'Hebdomadaires', short: 'Sem.', support: 'rgba(96,165,250,0.9)', resistance: 'rgba(96,165,250,0.9)', width: 2, dash: 'dashed' },
+  day: { label: 'Journaliers', short: 'Jour', support: 'rgba(245,184,74,0.85)', resistance: 'rgba(245,184,74,0.85)', width: 1, dash: 'dashed' },
+  now: { label: 'Court terme (intervalle affiché)', short: 'CT', support: 'rgba(46,189,133,0.75)', resistance: 'rgba(246,70,93,0.75)', width: 1, dash: 'dotted' },
+};
 import {
   ALL_SYMBOLS,
   ASSETS,
@@ -105,6 +103,7 @@ import {
   type Notice,
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
+import { useIndices, formatLevel } from './useIndices';
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
@@ -194,6 +193,8 @@ function PriceEdit({
   const asText = value !== undefined ? String(Number(value.toFixed(4))) : '';
   const [text, setText] = useState(asText);
 
+  useEffect(() => setText(asText), [asText]);
+
   const commit = () => {
     if (text.trim() === '') {
       if (value !== undefined) onCommit(undefined);
@@ -278,14 +279,14 @@ function IndicatorPane({
   def,
   data,
   bars,
-  mainChartRef,
+  mainChart,
   mainVersion,
   onRemove,
 }: {
   def: IndicatorDef;
   data: Record<string, number[]>;
   bars: Candle[];
-  mainChartRef: RefObject<IChartApi | null>;
+  mainChart: IChartApi | null;
   mainVersion: number;
   onRemove: () => void;
 }) {
@@ -357,8 +358,6 @@ function IndicatorPane({
 
     let unsubscribe = () => {};
 
-    const mainChart = mainChartRef.current;
-
     if (mainChart) {
       const sync = (logical: LogicalRange | null) => {
         if (logical) chart.timeScale().setVisibleLogicalRange(logical);
@@ -383,7 +382,7 @@ function IndicatorPane({
       stopWatching();
       chart.remove();
     };
-  }, [def, data, bars, mainChartRef, mainVersion]);
+  }, [def, data, bars, mainChart, mainVersion]);
 
   return (
     <div className="sub-section">
@@ -640,6 +639,7 @@ function App() {
 
   const [quoteCache, setQuoteCache] = useState<Record<string, QuoteSnapshot>>({});
   const [indexFactors, setIndexFactors] = useState<Record<string, IndexFactor>>({});
+  const liveIndices = useIndices();
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
 
   const [chartData, setChartData] = useState<{ key: string; bars: Candle[] }>({
@@ -748,12 +748,46 @@ function App() {
   const lastBar = bars.length ? bars[bars.length - 1] : undefined;
 
   const selectedQuote = quoteCache[selectedAsset.symbol];
-  const currentLevels = useMemo(() => levels[selectedAsset.symbol] ?? [], [levels, selectedAsset.symbol]);
+  const currentLevels = levels[selectedAsset.symbol] ?? [];
 
-  const autoLevels = useMemo(
-    () => (showAutoSR ? computeAutoLevels(bars, 3, period) : []),
-    [bars, showAutoSR, period],
-  );
+  // Barres mensuelles, hebdomadaires et journalières, pour des niveaux séparés par échelle de temps.
+  const [tfBars, setTfBars] = useState<{ symbol: string; month: Candle[]; week: Candle[]; day: Candle[] }>({
+    symbol: '',
+    month: [],
+    week: [],
+    day: [],
+  });
+
+  useEffect(() => {
+    if (!showAutoSR) return;
+    const controller = new AbortController();
+    const symbol = selectedAsset.symbol;
+
+    Promise.allSettled(
+      (['1month', '1week', '1day'] as const).map((p) => fetchHistoryCached(symbol, p as Period, controller.signal, 10 * 60_000)),
+    ).then((r) => {
+      if (controller.signal.aborted) return;
+      const pick = (i: number): Candle[] => (r[i].status === 'fulfilled' ? (r[i] as PromiseFulfilledResult<Candle[]>).value : []);
+      setTfBars({ symbol, month: pick(0), week: pick(1), day: pick(2) });
+    });
+
+    return () => controller.abort();
+  }, [selectedAsset.symbol, showAutoSR]);
+
+  const autoLevels = useMemo(() => {
+    if (!showAutoSR) return [] as AutoLevel[];
+    const out: AutoLevel[] = [];
+    const add = (tf: LevelTf, list: AutoLevel[]) => list.forEach((level) => out.push({ ...level, tf }));
+
+    if (tfBars.symbol === selectedAsset.symbol) {
+      add('month', computeAutoLevels(tfBars.month, 2, '1month'));
+      add('week', computeAutoLevels(tfBars.week, 2, '1week'));
+      add('day', computeAutoLevels(tfBars.day, 3, '1day'));
+    }
+    if (!['1day', '1week', '1month'].includes(period)) add('now', computeAutoLevels(bars, 3, period));
+
+    return out;
+  }, [bars, showAutoSR, period, tfBars, selectedAsset.symbol]);
 
   const livePositions = useMemo(
     () =>
@@ -933,14 +967,13 @@ function App() {
   const historyOrders = portfolio.orders.filter((order) => order.status !== 'EN ATTENTE');
   const totalPnL = metrics.totalEquity - STARTING_CASH;
 
-  useLayoutEffect(() => {
-    sessionRef.current = session;
-    quoteCacheRef.current = quoteCache;
-    chartDataRef.current = chartData;
-    marketOpenRef.current = market.open;
-    periodRef.current = period;
-    barsRef.current = bars;
-  }, [session, quoteCache, chartData, market.open, period, bars]);
+  // Références synchronisées à chaque rendu.
+  sessionRef.current = session;
+  quoteCacheRef.current = quoteCache;
+  chartDataRef.current = chartData;
+  marketOpenRef.current = market.open;
+  periodRef.current = period;
+  barsRef.current = bars;
 
   /* ---------- notifications ---------- */
 
@@ -1860,16 +1893,17 @@ function App() {
       }
     }
 
-    autoLinesRef.current = autoLevels.map((level) =>
-      series.createPriceLine({
+    autoLinesRef.current = autoLevels.map((level) => {
+      const style = TF_STYLE[level.tf ?? 'now'];
+      return series.createPriceLine({
         price: level.price,
-        color: level.type === 'SUPPORT' ? 'rgba(46,189,133,0.75)' : 'rgba(246,70,93,0.75)',
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
+        color: level.type === 'SUPPORT' ? style.support : style.resistance,
+        lineWidth: style.width,
+        lineStyle: style.dash === 'solid' ? LineStyle.Solid : style.dash === 'dashed' ? LineStyle.Dashed : LineStyle.Dotted,
         axisLabelVisible: true,
-        title: level.type === 'SUPPORT' ? 'S auto' : 'R auto',
-      }),
-    );
+        title: `${level.type === 'SUPPORT' ? 'S' : 'R'} ${style.short}`,
+      });
+    });
   }, [autoLevels, activeTab, mainVersion]);
 
   /* ---------- Courbe d'équité (onglet portefeuille) ---------- */
@@ -2848,43 +2882,43 @@ function App() {
             </div>
 
             <div className="index-strip">
-              {INDEX_TILES.map((tile) => {
-                const asset = ASSETS.find((item) => item.symbol === tile.symbol);
-                const quote = quoteCache[tile.symbol];
-                if (!asset) return null;
+              {liveIndices.ok
+                ? ['SPX', 'NDX', 'DJI', 'RUT', 'CAC', 'DAX', 'FTSE', 'N225', 'ES', 'VIX'].flatMap((k) => {
+                    const q = liveIndices.bySymbol[k];
+                    if (!q) return [];
+                    const asset = q.etf ? ASSETS.find((item) => item.symbol === q.etf) : undefined;
 
-                const info = indexFactors[tile.symbol];
-                const factor = info?.factor ?? tile.factor;
-
-                return (
-                  <button
-                    type="button"
-                    key={tile.symbol}
-                    className="index-tile"
-                    onClick={() => selectAsset(asset)}
-                  >
-                    <span className="index-name">
-                      {tile.label}{' '}
-                      <small
-                        title={
-                          info?.exact
-                            ? `Calibré sur la clôture officielle du ${info.day}`
-                            : 'Estimation : facteur par défaut'
-                        }
+                    return [
+                      <button
+                        type="button"
+                        key={k}
+                        className="index-tile"
+                        disabled={!asset}
+                        title={`${q.name} · ${q.source}${q.delayed ? ' (différé)' : ''}${asset ? ` · cliquer pour trader ${q.etf}` : ' · indice de référence, non négociable'}`}
+                        onClick={() => asset && selectAsset(asset)}
                       >
-                        ({info?.exact ? 'calibré' : 'estimé'} · {tile.symbol} × {factor.toFixed(2)})
-                      </small>
-                    </span>
-                    <LivePrice
-                      value={quote ? quote.last * factor : undefined}
-                      format={indexPoints}
-                    />
-                    <span className={signClass(quote?.changePct)}>
-                      {quote ? arrowPercent(quote.changePct) : '—'}
-                    </span>
-                  </button>
-                );
-              })}
+                        <span className="index-name">{q.name}</span>
+                        <LivePrice value={q.price} format={() => formatLevel(q)} />
+                        <span className={signClass(q.changePct ?? undefined)}>
+                          {q.changePct === null ? '—' : arrowPercent(q.changePct)}
+                        </span>
+                      </button>,
+                    ];
+                  })
+                : INDEX_TILES.map((tile) => {
+                    const asset = ASSETS.find((item) => item.symbol === tile.symbol);
+                    const quote = quoteCache[tile.symbol];
+                    if (!asset) return null;
+                    const info = indexFactors[tile.symbol];
+                    const factor = info?.factor ?? tile.factor;
+                    return (
+                      <button type="button" key={tile.symbol} className="index-tile" onClick={() => selectAsset(asset)}>
+                        <span className="index-name">{tile.label}</span>
+                        <LivePrice value={quote ? quote.last * factor : undefined} format={indexPoints} />
+                        <span className={signClass(quote?.changePct)}>{quote ? arrowPercent(quote.changePct) : '—'}</span>
+                      </button>
+                    );
+                  })}
             </div>
 
             <div className="panel pad">
@@ -3047,6 +3081,19 @@ function App() {
                         {item.label}
                       </button>
                     ))}
+                    <select
+                      className={`period-more ${MORE_PERIODS.some((m) => m.value === period) ? 'on' : ''}`}
+                      aria-label="Autres intervalles"
+                      value={MORE_PERIODS.some((m) => m.value === period) ? period : ''}
+                      onChange={(event) => event.target.value && setPeriod(event.target.value as Period)}
+                    >
+                      <option value="">Autres…</option>
+                      {MORE_PERIODS.map((item) => (
+                        <option key={item.value} value={item.value}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <span className="muted">{loading ? 'Chargement…' : `${bars.length} bougies`}</span>
@@ -3183,7 +3230,7 @@ function App() {
                     def={def}
                     data={data}
                     bars={bars}
-                    mainChartRef={mainChartRef}
+                    mainChart={mainChartRef.current}
                     mainVersion={mainVersion}
                     onRemove={() => toggleIndicator(def.id)}
                   />
@@ -3280,18 +3327,29 @@ function App() {
 
             <div className="chart-extras">
                 <div className="panel side-card">
-                  <h3>S/R automatiques</h3>
+                  <h3>Supports et résistances</h3>
                   {showAutoSR && autoLevels.length > 0 ? (
-                    autoLevels.map((level) => (
-                      <div className="level-auto-row" key={`${level.type}-${level.price}`}>
-                        <span className={level.type === 'SUPPORT' ? 'pos' : 'neg'}>
-                          {level.type === 'SUPPORT' ? 'Support' : 'Résistance'}
-                        </span>
-                        <span>
-                          {moneyUSD(level.price)} <small>({level.touches} touches)</small>
-                        </span>
-                      </div>
-                    ))
+                    (['month', 'week', 'day', 'now'] as LevelTf[]).map((tf) => {
+                      const list = autoLevels.filter((level) => level.tf === tf).sort((x, y) => y.price - x.price);
+                      if (!list.length) return null;
+                      return (
+                        <div className="sr-group" key={tf}>
+                          <h4 style={{ color: TF_STYLE[tf].resistance === TF_STYLE[tf].support ? TF_STYLE[tf].support : undefined }}>
+                            <i className="sr-dot" style={{ background: TF_STYLE[tf].support }} /> {TF_STYLE[tf].label}
+                          </h4>
+                          {list.map((level) => (
+                            <div className="level-auto-row" key={`${tf}-${level.type}-${level.price}`}>
+                              <span className={level.type === 'SUPPORT' ? 'pos' : 'neg'}>
+                                {level.type === 'SUPPORT' ? 'Support' : 'Résistance'}
+                              </span>
+                              <span>
+                                {moneyUSD(level.price)} <small>({level.touches} touches)</small>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })
                   ) : (
                     <p className="muted">
                       {showAutoSR ? 'Pas assez de données.' : 'Désactivés (puce « S/R auto »).'}
@@ -3549,7 +3607,6 @@ function App() {
                           </td>
                           <td>
                             <PriceEdit
-                              key={`${position.symbol}:stop:${position.stopLoss ?? 'none'}`}
                               value={position.stopLoss}
                               placeholder="Aucun"
                               label={`Stop-loss ${position.symbol}`}
@@ -3561,7 +3618,6 @@ function App() {
                           </td>
                           <td>
                             <PriceEdit
-                              key={`${position.symbol}:trailing:${position.trailingPct ?? 'none'}`}
                               value={position.trailingPct}
                               placeholder="Aucun"
                               label={`Stop suiveur en pourcentage ${position.symbol}`}
@@ -3570,7 +3626,6 @@ function App() {
                           </td>
                           <td>
                             <PriceEdit
-                              key={`${position.symbol}:take-profit:${position.takeProfit ?? 'none'}`}
                               value={position.takeProfit}
                               placeholder="Aucun"
                               label={`Take-profit ${position.symbol}`}

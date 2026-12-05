@@ -39,8 +39,10 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './Calendar.mjs';
-import { startBot } from './Bot.mjs';
+import { registerCalendar } from './calendar.mjs';
+import { registerIndices } from './indices.mjs';
+import { startBot } from './bot.mjs';
+import { startUserBots } from './userbots.mjs';
 
 dotenv.config();
 
@@ -98,18 +100,26 @@ const SYMBOL_SET = new Set(SYMBOLS);
 
 const INTERVALS = {
   '1min': { timeframe: '1Min', days: 12 },
+  '2min': { timeframe: '2Min', days: 20 },
+  '3min': { timeframe: '3Min', days: 30 },
   '5min': { timeframe: '5Min', days: 60 },
   '10min': { timeframe: '10Min', days: 90 },
   '15min': { timeframe: '15Min', days: 150 },
+  '20min': { timeframe: '20Min', days: 180 },
   '30min': { timeframe: '30Min', days: 220 },
+  '45min': { timeframe: '45Min', days: 300 },
   '1h': { timeframe: '1Hour', days: 300 },
   '2h': { timeframe: '2Hour', days: 450 },
+  '3h': { timeframe: '3Hour', days: 600 },
   '4h': { timeframe: '4Hour', days: 800 },
+  '6h': { timeframe: '6Hour', days: 1000 },
+  '12h': { timeframe: '12Hour', days: 1400 },
   '1day': { timeframe: '1Day', years: 20 },
   '1week': { timeframe: '1Week', years: 20 },
   '1month': { timeframe: '1Month', years: 20 },
+  '3month': { timeframe: '3Month', years: 20 },
 };
-const INTRADAY = ['1min', '5min', '10min', '15min', '30min', '1h', '2h', '4h'];
+const INTRADAY = ['1min', '2min', '3min', '5min', '10min', '15min', '20min', '30min', '45min', '1h', '2h', '3h', '4h', '6h', '12h'];
 
 /* ---------------------------------------------------------
    OUTILS
@@ -2123,6 +2133,7 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
 
 registerExtras(app, { symbolSet: SYMBOL_SET, accounts, dirty, auth });
 registerCalendar(app, { symbolSet: SYMBOL_SET });
+registerIndices(app);
 
 await initStorage();
 await loadAccounts();
@@ -2133,6 +2144,11 @@ const bot = startBot({
 });
 
 app.get('/api/bot', (req, res) => sendJson(req, res, bot.publicView()));
+
+startUserBots(app, auth, {
+  accounts, dirty, quoteCache, processAccount, newId, symbolSet: SYMBOL_SET,
+  getMarketStatus, currentFx, totalEquityOf, data: bot.data,
+});
 
 // Le moteur tourne aussi entre deux cycles de cours : le classement bouge toute la journée.
 setInterval(() => runEngine(), 20_000).unref();

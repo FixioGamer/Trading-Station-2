@@ -1,7 +1,7 @@
 /* =========================================================
    EXTRAS SERVEUR
    - /api/company : fiche entreprise (Financial Modeling Prep, FMP_API_KEY)
-   - /api/news    : actualités essentielles / macro / géopolitiques / entreprises / marchés / par valeur
+   - /api/news    : actualités mondiales / marchés / par valeur (flux RSS, sans clé)
    - /api/backup + /api/restore : sauvegarde signée du compte, pour récupérer
      un portefeuille si l'hébergeur efface le disque (voir plus bas)
 
@@ -137,7 +137,7 @@ async function loadCompany(symbol) {
 /* Reuters, AP et Bloomberg ne proposent plus de flux RSS publics : leurs titres passent par
    Google Actualités (flux « google: true »). Pour ceux-là, le texte de l'article n'est pas lisible
    automatiquement (la dépêche s'ouvre sur le site de l'agence). */
-const gnews = (query, publisher, lang = 'en') => ({
+const gnews = (query, publisher = null, lang = 'en') => ({
   name: publisher,
   lang,
   google: true,
@@ -145,68 +145,87 @@ const gnews = (query, publisher, lang = 'en') => ({
   url: `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:1d`)}&hl=${lang === 'fr' ? 'fr&gl=FR&ceid=FR:fr' : 'en-US&gl=US&ceid=US:en'}`,
 });
 
-const WORLD_FEEDS = [
-  gnews('site:reuters.com/world', 'Reuters'),
-  gnews('site:apnews.com', 'Associated Press'),
-  { name: 'BBC News', lang: 'en', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
-  { name: 'The Guardian', lang: 'en', url: 'https://www.theguardian.com/world/rss' },
-  { name: 'Al Jazeera', lang: 'en', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
-  { name: 'France 24', lang: 'fr', url: 'https://www.france24.com/fr/rss' },
-  { name: 'Le Monde', lang: 'fr', url: 'https://www.lemonde.fr/international/rss_full.xml' },
-  { name: 'franceinfo', lang: 'fr', url: 'https://www.francetvinfo.fr/monde.rss' },
-];
-
-const MARKET_FEEDS = [
-  gnews('site:reuters.com/business OR site:reuters.com/markets', 'Reuters'),
-  gnews('site:bloomberg.com/news', 'Bloomberg'),
-  { name: 'CNBC', lang: 'en', url: 'https://www.cnbc.com/id/100003114/device/rss/rss.html' },
-  { name: 'CNBC Marchés', lang: 'en', url: 'https://www.cnbc.com/id/20910258/device/rss/rss.html' },
-  { name: 'WSJ Marchés', lang: 'en', url: 'https://feeds.a.dj.com/rss/RSSMarketsMain.xml' },
-  { name: 'MarketWatch', lang: 'en', url: 'https://feeds.content.dowjones.io/public/rss/mw_topstories' },
-  { name: 'Financial Times', lang: 'en', url: 'https://www.ft.com/rss/home' },
-  { name: 'BBC Business', lang: 'en', url: 'https://feeds.bbci.co.uk/news/business/rss.xml' },
-  { name: 'Le Monde Économie', lang: 'fr', url: 'https://www.lemonde.fr/economie/rss_full.xml' },
-  { name: 'Yahoo Finance', lang: 'en', url: 'https://finance.yahoo.com/news/rssindex' },
-];
+const SITES_MARKETS = '(site:reuters.com OR site:bloomberg.com OR site:wsj.com OR site:ft.com OR site:cnbc.com OR site:barrons.com)';
 
 const FEEDS = {
-  essential: [...WORLD_FEEDS, ...MARKET_FEEDS],
-  macro: [
-    gnews('inflation OR "interest rates" OR "central bank" OR GDP OR employment OR recession', 'Reuters'),
-    gnews('inflation OR "Federal Reserve" OR "European Central Bank" OR "economic growth"', 'Bloomberg'),
-    { name: 'BBC Business', lang: 'en', url: 'https://feeds.bbci.co.uk/news/business/rss.xml' },
-    { name: 'Le Monde Économie', lang: 'fr', url: 'https://www.lemonde.fr/economie/rss_full.xml' },
-    { name: 'Financial Times', lang: 'en', url: 'https://www.ft.com/rss/home' },
-  ],
-  geopolitics: [
-    gnews('site:reuters.com/world war OR conflict OR sanctions OR diplomacy OR Ukraine OR Israel OR Iran', 'Reuters'),
-    gnews('site:apnews.com war OR conflict OR sanctions OR diplomacy OR Ukraine OR Israel OR Iran', 'Associated Press'),
+  /* Géopolitique : seulement le monde qui peut bouger les marchés (guerres, sanctions, élections, énergie). */
+  geo: [
+    gnews('site:reuters.com/world', 'Reuters'),
+    gnews('site:apnews.com', 'Associated Press'),
+    gnews('(war OR sanctions OR ceasefire OR tariffs OR election OR summit OR missile) site:bloomberg.com', 'Bloomberg'),
     { name: 'BBC News', lang: 'en', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
     { name: 'The Guardian', lang: 'en', url: 'https://www.theguardian.com/world/rss' },
     { name: 'Al Jazeera', lang: 'en', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
     { name: 'France 24', lang: 'fr', url: 'https://www.france24.com/fr/rss' },
     { name: 'Le Monde', lang: 'fr', url: 'https://www.lemonde.fr/international/rss_full.xml' },
+    { name: 'franceinfo', lang: 'fr', url: 'https://www.francetvinfo.fr/monde.rss' },
   ],
-  business: [
-    gnews('company earnings OR corporate OR merger OR acquisition OR business', 'Reuters'),
-    gnews('company earnings OR corporate OR merger OR acquisition', 'Bloomberg'),
-    { name: 'CNBC', lang: 'en', url: 'https://www.cnbc.com/id/100003114/device/rss/rss.html' },
-    { name: 'BBC Business', lang: 'en', url: 'https://feeds.bbci.co.uk/news/business/rss.xml' },
+  /* Macroéconomie : banques centrales, inflation, emploi, croissance, taux, énergie, devises. */
+  macro: [
+    gnews('(Fed OR ECB OR inflation OR "interest rates" OR jobs OR GDP OR recession OR "Treasury yields" OR oil) site:reuters.com', 'Reuters'),
+    gnews('(Fed OR ECB OR inflation OR "rate" OR economy OR yields OR dollar) site:bloomberg.com', 'Bloomberg'),
+    gnews('(économie OR inflation OR BCE OR Fed OR taux OR croissance OR chômage) site:lesechos.fr', 'Les Échos', 'fr'),
+    { name: 'CNBC Économie', lang: 'en', url: 'https://www.cnbc.com/id/20910258/device/rss/rss.html' },
+    { name: 'WSJ Économie', lang: 'en', url: 'https://feeds.a.dj.com/rss/RSSMarketsMain.xml' },
     { name: 'Financial Times', lang: 'en', url: 'https://www.ft.com/rss/home' },
+    { name: 'BBC Business', lang: 'en', url: 'https://feeds.bbci.co.uk/news/business/rss.xml' },
     { name: 'Le Monde Économie', lang: 'fr', url: 'https://www.lemonde.fr/economie/rss_full.xml' },
   ],
-  markets: MARKET_FEEDS,
-  world: WORLD_FEEDS,
+  /* Microéconomie : entreprises (résultats, fusions, produits, justice, directions, secteurs). */
+  micro: [
+    gnews('(earnings OR guidance OR acquisition OR merger OR downgrade OR upgrade OR layoffs OR IPO OR antitrust) site:reuters.com', 'Reuters'),
+    gnews('(earnings OR shares OR deal OR stock OR CEO) site:bloomberg.com', 'Bloomberg'),
+    gnews('(résultats OR action OR rachat OR bourse) site:lesechos.fr', 'Les Échos', 'fr'),
+    { name: 'CNBC', lang: 'en', url: 'https://www.cnbc.com/id/100003114/device/rss/rss.html' },
+    { name: 'WSJ Marchés', lang: 'en', url: 'https://feeds.a.dj.com/rss/RSSMarketsMain.xml' },
+    { name: 'MarketWatch', lang: 'en', url: 'https://feeds.content.dowjones.io/public/rss/mw_topstories' },
+    { name: 'Le Monde Économie', lang: 'fr', url: 'https://www.lemonde.fr/economie/rss_full.xml' },
+  ],
+};
+FEEDS.world = FEEDS.geo;
+FEEDS.markets = [...FEEDS.macro, ...FEEDS.micro];
+
+/* ----- importance ----- */
+
+const SOURCE_TIER = { Reuters: 3, Bloomberg: 3, 'Associated Press': 2.5, 'Financial Times': 3, 'WSJ Économie': 2.5, 'WSJ Marchés': 2.5, CNBC: 2.2, 'CNBC Économie': 2.2, 'Les Échos': 2.2, 'BBC News': 2, 'BBC Business': 2, 'The Guardian': 1.6, 'Al Jazeera': 1.6, 'France 24': 1.6, 'Le Monde': 2, 'Le Monde Économie': 2, franceinfo: 1.4, MarketWatch: 1.2 };
+
+const FLUFF = /\b(nfl|nba|nhl|mlb|soccer|football|tennis|golf|f1|formula 1|olympic|oscars?|grammy|emmys?|celebrity|kardashian|taylor swift|royal family|prince|princess|horoscope|recipe|travel|vacation|fashion|dating|wedding|divorce|lottery|powerball|game of the week|movie review|box office|tv show|netflix series|should you (buy|invest)|best stocks? to buy|stocks? to buy now|motley fool|zacks|\$\d+ (million|billion)? in (ai|stocks)|retire(ment)? (savings|tips)|mortgage rates today|how to|here'?s why|you need to know|sport|rugby|ligue 1|télé|recette|météo|horoscope|jeux?|cinéma|série)\b/i;
+
+const KW = {
+  geo: /\b(war|ceasefire|cease-fire|truce|invasion|invade|sanctions?|nato|missile|strike|attack|troops|nuclear|ukraine|russia|putin|zelensky|china|xi jinping|taiwan|iran|israel|gaza|hamas|hezbollah|lebanon|syria|north korea|opec|red sea|hormuz|embargo|coup|election|president|prime minister|summit|treaty|border|tariffs?|trade war|g7|g20|un security|guerre|cessez-le-feu|sanctions|élection|frappe|otan|trump|biden|macron)\b/i,
+  macro: /\b(fed|federal reserve|powell|ecb|lagarde|boj|bank of england|central bank|interest rates?|rate (cut|hike|decision)|inflation|cpi|pce|ppi|payrolls?|jobs report|unemployment|jobless|gdp|growth|recession|pmi|ism|treasury|yields?|bond|dollar|euro|yen|oil|crude|brent|opec|gold|deficit|debt|tariffs?|economy|économie|croissance|taux|inflation|chômage|bce|banque centrale|pétrole)\b/i,
+  micro: /\b(earnings|results|revenue|profit|guidance|forecast|outlook|shares|stock|sales|quarter|upgrade|downgrade|price target|acquisition|acquire|merger|takeover|buyout|ipo|spin-?off|layoffs?|job cuts|ceo|chief executive|resigns?|lawsuit|antitrust|fine[ds]?|recall|probe|fda|approval|buyback|dividend|bankruptcy|chapter 11|openai|nvidia|apple|microsoft|amazon|alphabet|google|meta|tesla|broadcom|amd|intel|jpmorgan|goldman|blackrock|exxon|boeing|résultats|chiffre d'affaires|bénéfice|rachat|action|licenci|introduction en bourse)\b/i,
 };
 
-const TOPIC_FILTERS = {
-  macro: /\b(inflation|cpi|ppi|interest rates?|monetary policy|rate cuts?|rate hikes?|gdp|payrolls|unemployment|jobs report|labor market|economic growth|recession|bond yields?|treasury yields?|tariffs?|consumer prices?|producer prices?|employment|wages)\b|(?:^|[^a-z0-9])(?:taux|croissance|récession|emploi|chômage|pib|obligations|dette publique|budget|prix à la consommation|salaires)(?=$|[^a-z0-9])|(?:central banks?|federal reserve|fed|ecb|bank of england).{0,35}(?:rates?|policy|inflation|meeting|cuts?|hikes?|decision)|(?:banque centrale|réserve fédérale).{0,35}(?:taux|politique|inflation|réunion|baisse|hausse)/i,
-  geopolitics: /\b(war|conflict|military|attack|invasion|sanctions?|diplomacy|ceasefire|missiles?|troops|nato|ukraine|russia|israel|iran|gaza|palestinian|taiwan|china|middle east)\b|(?:^|[^a-z0-9])(?:guerre|conflit|militaire|attaque|invasion|sanctions?|diplomatie|cessez-le-feu|missiles?|troupes|otan|ukraine|russie|israël|iran|gaza|palestine|taïwan|chine|moyen-orient)(?=$|[^a-z0-9])/i,
-  business: /\b(companies|company|corporate|earnings|ceo|merger|acquisition|profit|revenue|layoffs|business|shareholders?|billionaire|fortune|wealth|deal)\b|(?:^|[^a-z0-9])(?:entreprises?|sociétés?|fusion|acquisition|bénéfices?|résultats|chiffre d'affaires|pdg|licenciements?|rachat|fortune|milliardaire|patrimoine)(?=$|[^a-z0-9])/i,
-  markets: /\b(markets?|stock market|stocks?|shares?|equities|crypto(?:currency)?|bitcoin|ethereum|forex|currencies|oil prices?|gold prices?|silver prices?|dollar|treasury|yields?|futures|trading|investors?|liquidations?)\b|(?:^|[^a-z0-9])(?:marchés?|bourse|actions?|crypto|bitcoin|ethereum|pétrole|or|argent|dollar|rendements?|investisseurs?|liquidations?)(?=$|[^a-z0-9])/i,
-};
+const STRONG = /\b(plunge[sd]?|soar(s|ed)?|surge[sd]?|crash(es|ed)?|tumble[sd]?|record|emergency|ceasefire|invade[sd]?|invasion|default|bankruptcy|collapse[sd]?|shock|beats?|misses|slash(es|ed)?|raises? (rates?|forecast)|cuts? (rates?|forecast)|rate (cut|hike)|resigns?|ban(s|ned)?|sanctions|strikes?|blockade|tariffs?|bombs?|killed|chute|s'envole|plonge|record|faillite|krach)\b/i;
 
-const NEWS_TTL_MS = 3 * 60_000;
+function categoryOf(item) {
+  const text = `${item.title} ${item.summary ?? ''}`;
+  const scores = { geo: KW.geo.test(text) ? 1 : 0, macro: KW.macro.test(text) ? 1 : 0, micro: KW.micro.test(text) ? 1 : 0 };
+  const t = item.title;
+  if (KW.geo.test(t)) scores.geo += 1;
+  if (KW.macro.test(t)) scores.macro += 1;
+  if (KW.micro.test(t)) scores.micro += 1;
+  const best = Object.entries(scores).sort((a, b) => b[1] - a[1])[0];
+  return best[1] > 0 ? best[0] : null;
+}
+
+/** Note d'importance : source sérieuse, fraîcheur, mots forts, ampleur chiffrée, sujet pertinent pour la bourse. */
+function importance(item, now) {
+  if (FLUFF.test(item.title)) return -1;
+  let score = SOURCE_TIER[item.source] ?? 1;
+  const age = now - item.time;
+  score += age < 2 * 3600_000 ? 2.5 : age < 6 * 3600_000 ? 1.5 : age < 24 * 3600_000 ? 0.5 : 0;
+  if (STRONG.test(item.title)) score += 2.5;
+  const pct = item.title.match(/(\d{1,3}(?:[.,]\d+)?)\s?(?:%|percent|pour cent)/i);
+  if (pct && Number(pct[1].replace(',', '.')) >= 4) score += 1.5;
+  if (/\$\s?\d+(?:\.\d+)?\s?(?:billion|trillion|bn|tn)|\d+\s?(?:milliards?|billion)/i.test(item.title)) score += 1.5;
+  const cat = item.category ?? categoryOf(item);
+  if (!cat) return -1;
+  return score;
+}
+
+const NEWS_TTL_MS = 45_000;
 const feedCache = new Map(); // url -> { at, items }
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', hellip: '…' };
@@ -278,7 +297,7 @@ async function loadFeed(feed) {
   try {
     const response = await fetch(feed.url, {
       headers: { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(5_000),
     });
     if (!response.ok) throw new Error(`erreur ${response.status}`);
 
@@ -286,13 +305,16 @@ async function loadFeed(feed) {
 
     if (feed.google) {
       // Google ajoute « - Reuters » à la fin des titres : on l'enlève et on garde l'agence comme source.
-      items = items.map((item) => ({
-        ...item,
-        title: item.title.replace(/\s+[-–]\s+[^-–]{2,40}$/, ''),
-        source: feed.publisher,
-        summary: '',
-        noBody: true,
-      }));
+      items = items.map((item) => {
+        const m = item.title.match(/\s+[-–]\s+([^-–]{2,40})$/);
+        return {
+          ...item,
+          title: item.title.replace(/\s+[-–]\s+[^-–]{2,40}$/, ''),
+          source: feed.publisher ?? m?.[1]?.trim() ?? 'Presse',
+          summary: '',
+          noBody: true,
+        };
+      });
     }
 
     feedCache.set(feed.url, { at: Date.now(), items });
@@ -304,9 +326,9 @@ async function loadFeed(feed) {
   }
 }
 
-async function loadNews(feeds) {
-  const lists = await Promise.all(feeds.map(loadFeed));
-  const horizon = Date.now() - 48 * 3600_000;
+async function loadNews(feeds, { limit = 400, hours = 48 } = {}) {
+  const lists = await Promise.all(feeds.map(async (feed) => (await loadFeed(feed)).map((item) => ({ ...item, feedCat: feed.cat }))));
+  const horizon = Date.now() - hours * 3600_000;
   const seen = new Set();
 
   return lists
@@ -319,8 +341,52 @@ async function loadNews(feeds) {
       seen.add(key);
       return true;
     })
-    .slice(0, 60);
+    .slice(0, limit);
 }
+
+for (const cat of ['geo', 'macro', 'micro']) for (const f of FEEDS[cat]) f.cat = f.cat ?? cat;
+
+const MIN_SCORE = 6;
+const symbolFeeds = (symbol) => [
+  gnews(`${symbol} (stock OR shares) ${SITES_MARKETS}`, null),
+  { ...gnews(`${symbol} stock site:marketwatch.com OR site:apnews.com`, null), cat: 'micro' },
+];
+
+/** Actualités filtrées par importance. scope : top | geo | macro | micro | symbol. */
+async function loadScope(scope, symbol = '') {
+  const now = Date.now();
+
+  if (scope === 'symbol') {
+    const raw = await loadNews(symbolFeeds(symbol), { hours: 48 });
+    return raw
+      .filter((item) => !FLUFF.test(item.title))
+      .map((item) => ({ ...item, category: 'micro', score: round1(SOURCE_TIER[item.source] ?? 1.5) }))
+      .slice(0, 25);
+  }
+
+  const cats = scope === 'top' ? ['geo', 'macro', 'micro'] : scope === 'markets' ? ['macro', 'micro'] : [scope === 'world' ? 'geo' : scope];
+  const feeds = [...new Map(cats.flatMap((c) => FEEDS[c] ?? []).map((f) => [f.url, f])).values()];
+  const raw = await loadNews(feeds, { hours: 48 });
+
+  const scored = raw
+    .map((item) => {
+      const category = categoryOf(item);
+      return { ...item, category, score: category ? importance({ ...item, category }, now) : -1 };
+    })
+    .filter((item) => item.category && cats.includes(item.category) && item.score > 0);
+
+  let min = MIN_SCORE;
+  let kept = scored.filter((item) => item.score >= min);
+  while (kept.length < 8 && min > 3.5) {
+    min -= 0.5;
+    kept = scored.filter((item) => item.score >= min);
+  }
+
+  const out = scope === 'top' ? kept.sort((a, b) => b.score - a.score) : kept.sort((a, b) => b.time - a.time);
+  return out.slice(0, scope === 'top' ? 30 : 40).map((item) => ({ ...item, score: round1(item.score) }));
+}
+
+const round1 = (v) => Math.round(v * 10) / 10;
 
 /* =========================================================
    TRADUCTION EN FRANÇAIS ET RÉSUMÉ D'ARTICLE
@@ -372,7 +438,7 @@ async function translateOne(text) {
   return out;
 }
 
-async function translateMany(texts, concurrency = 6) {
+async function translateMany(texts, concurrency = 12) {
   const out = new Array(texts.length);
   let next = 0;
 
@@ -385,6 +451,42 @@ async function translateMany(texts, concurrency = 6) {
 
   await Promise.all(Array.from({ length: Math.min(concurrency, texts.length) }, worker));
   return out;
+}
+
+/* Cache « périmé mais immédiat » : la réponse part tout de suite depuis la mémoire, et la mise à jour
+   (flux + traduction) se fait en arrière-plan. Un préchauffage tourne en continu pour les 4 onglets. */
+const scopeCache = new Map(); // clé -> { at, items }
+const scopeInflight = new Map();
+const SCOPE_FRESH_MS = 40_000;
+
+async function refreshScope(key, scope, symbol) {
+  if (scopeInflight.has(key)) return scopeInflight.get(key);
+  const job = (async () => {
+    const items = await frenchItems(await loadScope(scope, symbol));
+    scopeCache.set(key, { at: Date.now(), items });
+    return items;
+  })().finally(() => scopeInflight.delete(key));
+  scopeInflight.set(key, job);
+  return job;
+}
+
+async function getScope(scope, symbol = '') {
+  const key = `${scope}:${symbol}`;
+  const hit = scopeCache.get(key);
+  if (hit) {
+    if (Date.now() - hit.at > SCOPE_FRESH_MS) void refreshScope(key, scope, symbol).catch(() => {});
+    return { items: hit.items, updatedAt: hit.at };
+  }
+  const items = await refreshScope(key, scope, symbol);
+  return { items, updatedAt: Date.now() };
+}
+
+function warmNews() {
+  const run = () => {
+    for (const scope of ['top', 'geo', 'macro', 'micro']) void refreshScope(`${scope}:`, scope, '').catch(() => {});
+  };
+  setTimeout(run, 1500).unref();
+  setInterval(run, 45_000).unref();
 }
 
 async function frenchItems(items) {
@@ -417,8 +519,34 @@ function sentencesOf(text) {
     .filter((part) => part.length > 25);
 }
 
+const STOP = new Set('the a an of to in on for and or with at by from as is are was were be been it its this that after over into new says said will more less than but not has have had'.split(' '));
+const tokens = (t) => new Set(t.toLowerCase().replace(/[^a-z0-9à-ÿ ]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)));
+
+function relatedReadable(item) {
+  const a = tokens(item.title);
+  let best = null;
+  let bestScore = 0.3;
+  for (const { items } of feedCache.values()) {
+    for (const other of items) {
+      if (other.noBody || other.id === item.id) continue;
+      const b = tokens(other.title);
+      let inter = 0;
+      for (const w of a) if (b.has(w)) inter += 1;
+      const score = inter / Math.max(1, Math.min(a.size, b.size));
+      if (score > bestScore) { bestScore = score; best = other; }
+    }
+  }
+  return best;
+}
+
 async function buildArticle(item) {
   if (item.noBody) {
+    // Dépêche non lisible (Reuters, Bloomberg…) : on cherche un article lisible sur le même sujet.
+    const twin = relatedReadable(item);
+    if (twin) {
+      const body = await buildArticle(twin);
+      return { ...body, id: item.id, title: item.title, source: item.source, link: item.link, note: `Résumé tiré d’un article sur le même sujet (${twin.source}) : la dépêche ${item.source} complète s’ouvre avec le lien.` };
+    }
     return {
       id: item.id,
       title: item.title,
@@ -427,7 +555,7 @@ async function buildArticle(item) {
       lines: [],
       translated: item.lang !== 'fr',
       partial: true,
-      note: `${item.source} ne permet pas la lecture automatique de ses dépêches : le titre est traduit ci-dessus, et le lien ouvre la dépêche complète.`,
+      note: `${item.source} ne permet pas la lecture automatique de ses dépêches : aucun article équivalent trouvé, le lien ouvre la dépêche complète.`,
     };
   }
 
@@ -537,6 +665,7 @@ function validSignature(payload, sig) {
    ========================================================= */
 
 export function registerExtras(app, { symbolSet, accounts, dirty, auth } = {}) {
+  warmNews();
   app.get('/api/company', async (req, res) => {
     res.set('Cache-Control', 'no-store');
 
@@ -563,41 +692,20 @@ export function registerExtras(app, { symbolSet, accounts, dirty, auth } = {}) {
   app.get('/api/news', async (req, res) => {
     res.set('Cache-Control', 'no-store');
 
-    const scope = String(req.query.scope || 'essential');
+    const scope = String(req.query.scope || 'top');
 
     try {
-      let feeds;
-
+      let symbol = '';
       if (scope === 'symbol') {
-        const symbol = String(req.query.symbol || '').toUpperCase();
+        symbol = String(req.query.symbol || '').toUpperCase();
         if (!symbolSet?.has(symbol)) return res.status(400).json({ error: 'Instrument inconnu.' });
-
-        feeds = [
-          {
-            name: 'Yahoo Finance',
-            lang: 'en',
-            url: `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encodeURIComponent(symbol)}&region=US&lang=en-US`,
-          },
-        ];
-      } else {
-        if (!Object.hasOwn(FEEDS, scope)) return res.status(400).json({ error: 'Thème d’actualités inconnu.' });
-        feeds = FEEDS[scope];
       }
 
-      const candidates = await loadNews(feeds);
-      const items =
-        scope === 'essential'
-          ? candidates.filter((item) =>
-              Object.values(TOPIC_FILTERS).some((filter) => filter.test(item.title)),
-            )
-          : TOPIC_FILTERS[scope]
-            ? candidates.filter((item) => TOPIC_FILTERS[scope].test(item.title))
-            : candidates;
-      res.json({
-        scope,
-        updatedAt: Date.now(),
-        items: req.query.lang === 'orig' ? items : await frenchItems(items),
-      });
+      if (req.query.lang === 'orig') {
+        return res.json({ scope, updatedAt: Date.now(), items: await loadScope(scope, symbol) });
+      }
+      const { items, updatedAt } = await getScope(scope, symbol);
+      res.json({ scope, updatedAt, items });
     } catch (error) {
       res.status(502).json({ error: `Actualités indisponibles : ${error.message}` });
     }
@@ -701,15 +809,5 @@ export function registerExtras(app, { symbolSet, accounts, dirty, auth } = {}) {
 
 /** Titres d'actualité bruts (anglais) pour le robot : scope 'markets' | 'world' | symbole. */
 export async function getHeadlines(scope = 'markets', symbol = '') {
-  const feeds =
-    scope === 'symbol' && symbol
-      ? [
-          {
-            name: 'Yahoo Finance',
-            lang: 'en',
-            url: `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encodeURIComponent(symbol)}&region=US&lang=en-US`,
-          },
-        ]
-      : FEEDS[scope === 'world' ? 'world' : 'markets'];
-  return loadNews(feeds);
+  return loadScope(scope === 'symbol' && symbol ? 'symbol' : scope, symbol);
 }

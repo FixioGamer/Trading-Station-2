@@ -22,6 +22,7 @@ import {
 import NewsModal from './NewsModal';
 import CalendarModal from './CalendarModal';
 import { AccountPanel, RestoreBanner, useBackup } from './AccountPanel';
+import { useIndices, formatLevel } from './useIndices';
 
 const SESSION_KEY = 'trading-station-session';
 const INDEX_LABEL: Record<string, string> = {
@@ -33,7 +34,7 @@ const INDEX_LABEL: Record<string, string> = {
 
 const pointsFmt = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-const TICKER = ['SPY', 'QQQ', 'DIA', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'JPM', 'XOM', 'GLD'];
+const TICKER = ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'JPM', 'XOM', 'GLD'];
 
 /* ---------- petits outils ---------- */
 
@@ -251,7 +252,17 @@ function TickerTape({
   botOn: boolean;
   loggedIn: boolean;
 }) {
-  const [rows, setRows] = useState<{ s: string; p: number; c: number | null; pts?: number }[]>([]);
+  const [stockRows, setRows] = useState<{ s: string; p: number; c: number | null; pts?: number }[]>([]);
+  const indices = useIndices();
+  const TAPE = ['SPX', 'NDX', 'DJI', 'CAC', 'DAX', 'FTSE', 'SX5E', 'ES', 'NQ', 'N225', 'VIX', 'EURUSD', 'GOLD', 'BRENT', 'BTC', 'MC.PA', 'TTE.PA', 'AIR.PA'];
+  const indexRows = TAPE.flatMap((k) => {
+    const q = indices.bySymbol[k];
+    return q ? [{ s: k, label: q.name, text: formatLevel(q), c: q.changePct }] : [];
+  });
+  const rows = [
+    ...indexRows,
+    ...stockRows.map((r) => ({ s: r.s, label: INDEX_LABEL[r.s] ?? r.s, text: r.pts !== undefined ? `${pointsFmt.format(r.pts)} pts` : moneyUSD(r.p), c: r.c })),
+  ];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -294,8 +305,8 @@ function TickerTape({
           <div className="ts-ticker-track" style={{ animationDuration: `${rows.length * 5}s` }}>
             {[...rows, ...rows].map((row, index) => (
               <span className="ts-tick" key={`${row.s}-${index}`}>
-                <b>{INDEX_LABEL[row.s] ?? row.s}</b>
-                {row.pts !== undefined ? `${pointsFmt.format(row.pts)} pts` : moneyUSD(row.p)}
+                <b>{row.label}</b>
+                {row.text}
                 <em className={toneClass(row.c)}>{row.c === null ? '' : signed(row.c)}</em>
               </span>
             ))}
@@ -831,6 +842,8 @@ type BotConfig = {
 
 type BotLog = { id: number; t: number; kind: 'info' | 'buy' | 'sell' | 'error'; text: string };
 
+type Signal = { symbol: string; verdict: string; score: number; price: number | null; stop: number | null; target: number | null; reasons: string[] };
+
 const DEFAULT_BOT: BotConfig = {
   enabled: false,
   symbols: ['AAPL', 'MSFT', 'NVDA', 'SPY', 'QQQ'],
@@ -841,206 +854,148 @@ const DEFAULT_BOT: BotConfig = {
   allowShort: false,
 };
 
-const botKey = (pseudo: string) => `ts-bot:${pseudo}`;
-
-function readBot(pseudo: string): BotConfig {
-  try {
-    const raw = window.localStorage.getItem(botKey(pseudo));
-    if (!raw) return DEFAULT_BOT;
-    const parsed = JSON.parse(raw) as Partial<BotConfig>;
-    const symbols = Array.isArray(parsed.symbols)
-      ? parsed.symbols.filter((s): s is string => typeof s === 'string' && ASSET_SYMBOLS.has(s)).slice(0, 15)
-      : DEFAULT_BOT.symbols;
-
-    return { ...DEFAULT_BOT, ...parsed, symbols: symbols.length ? symbols : DEFAULT_BOT.symbols, enabled: false };
-  } catch {
-    return DEFAULT_BOT;
-  }
-}
-
+/** Le robot du joueur tourne sur le SERVEUR : réglages et journal y sont enregistrés. */
 function useBot(session: Session | null) {
-  const [cfg, setCfg] = useState<BotConfig>(DEFAULT_BOT);
+  const [cfg, setCfgState] = useState<BotConfig>(DEFAULT_BOT);
   const [log, setLog] = useState<BotLog[]>([]);
   const [running, setRunning] = useState(false);
   const [lastRun, setLastRun] = useState(0);
+  const [marketOpen, setMarketOpen] = useState(true);
 
-  const cfgRef = useRef(cfg);
   const sessionRef = useRef(session);
-  const busy = useRef(false);
-  const cooldown = useRef(new Map<string, number>());
-  const loadedFor = useRef('');
-
-  cfgRef.current = cfg;
+  const loaded = useRef('');
+  const saveTimer = useRef<number | undefined>(undefined);
   sessionRef.current = session;
 
   const pseudo = session?.pseudo ?? '';
 
+  const applyLog = useCallback((entries: { t: number; kind: BotLog['kind']; text: string }[]) => {
+    setLog(entries.map((entry, i) => ({ id: entry.t * 100 + i, ...entry })));
+  }, []);
+
+  const load = useCallback(async () => {
+    const s = sessionRef.current;
+    if (!s) return;
+    try {
+      const res = await apiRequest<{ config: BotConfig; log: { t: number; kind: BotLog['kind']; text: string }[]; lastRun: number; marketOpen: boolean }>('GET', '/api/mybot', s);
+      applyLog(res.log ?? []);
+      setLastRun(res.lastRun ?? 0);
+      setMarketOpen(res.marketOpen);
+      if (loaded.current !== s.pseudo) {
+        loaded.current = s.pseudo;
+        setCfgState({ ...DEFAULT_BOT, ...res.config });
+      }
+    } catch {
+      // serveur sans userbots.mjs : le robot reste désactivé
+    }
+  }, [applyLog]);
+
   useEffect(() => {
+    loaded.current = '';
     if (!pseudo) {
-      setCfg((current) => (current.enabled ? { ...current, enabled: false } : current));
+      setCfgState(DEFAULT_BOT);
+      setLog([]);
       return;
     }
-    loadedFor.current = pseudo;
-    setCfg(readBot(pseudo));
-  }, [pseudo]);
+    void load();
+    const id = window.setInterval(() => void load(), 30_000);
+    return () => window.clearInterval(id);
+  }, [pseudo, load]);
 
-  useEffect(() => {
-    if (!pseudo || loadedFor.current !== pseudo) return;
-    try {
-      window.localStorage.setItem(botKey(pseudo), JSON.stringify(cfg));
-    } catch {
-      // Facultatif.
-    }
-  }, [cfg, pseudo]);
-
-  const pushLog = useCallback((kind: BotLog['kind'], text: string) => {
-    setLog((current) =>
-      current[0]?.text === text
-        ? current
-        : [{ id: Date.now() + Math.random(), t: Date.now(), kind, text }, ...current].slice(0, 60),
-    );
-  }, []);
+  const setCfg = useCallback((update: BotConfig | ((current: BotConfig) => BotConfig)) => {
+    setCfgState((current) => {
+      const next = typeof update === 'function' ? update(current) : update;
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => {
+        const s = sessionRef.current;
+        if (!s) return;
+        apiRequest('POST', '/api/mybot/config', s, next as unknown as Record<string, unknown>)
+          .then(() => load())
+          .catch(() => {});
+      }, 500);
+      return next;
+    });
+  }, [load]);
 
   const run = useCallback(async () => {
     const s = sessionRef.current;
-    const c = cfgRef.current;
-    if (!s || busy.current) return;
-
-    busy.current = true;
+    if (!s) return;
     setRunning(true);
-
     try {
-      const state = await apiRequest<AccountState>('GET', '/api/state', s);
-      setLastRun(Date.now());
-
-      if (!state.market.open) {
-        pushLog('info', 'Marché fermé : le robot attend l’ouverture de la séance.');
-        return;
-      }
-
-      const fx = Number(state.usdEur);
-      if (!(fx > 0)) {
-        pushLog('error', 'Taux de change indisponible.');
-        return;
-      }
-
-      const equity = equityOf(state, fx);
-      const positions = state.portfolio.positions;
-      const pending = new Set(
-        state.portfolio.orders.filter((order) => order.status === 'EN ATTENTE').map((order) => order.symbol),
-      );
-
-      const controller = new AbortController();
-      const snaps = await fetchSnapshots(c.symbols, controller.signal);
-
-      let openCount = positions.length;
-      let entries = 0;
-
-      for (const symbol of c.symbols) {
-        if (pending.has(symbol)) continue;
-
-        let bars: Candle[];
-        try {
-          bars = await fetchHistoryCached(symbol, '1day', controller.signal, 10 * 60_000);
-        } catch {
-          pushLog('error', `${symbol} : historique indisponible.`);
-          continue;
-        }
-
-        const analysis = analyze(bars);
-        const price = snaps.snapshots[symbol]?.price;
-        if (!analysis || !price) continue;
-
-        const position = positions.find((item) => item.symbol === symbol);
-
-        if (position) {
-          const long = position.quantity > 0;
-          const against = long ? analysis.score <= -20 : analysis.score >= 20;
-
-          if (against) {
-            try {
-              await apiRequest('POST', `/api/position/${encodeURIComponent(symbol)}/close`, s, {});
-              pushLog('sell', `${symbol} : position clôturée (score ${analysis.score}, signal retourné).`);
-              openCount -= 1;
-            } catch (error) {
-              pushLog('error', `${symbol} : clôture impossible (${error instanceof Error ? error.message : 'erreur'}).`);
-            }
-          }
-          continue;
-        }
-
-        if (entries >= 1 || openCount >= c.maxPositions) continue;
-        if ((cooldown.current.get(symbol) ?? 0) > Date.now()) continue;
-
-        const dir = analysis.score >= c.threshold ? 1 : c.allowShort && analysis.score <= -c.threshold ? -1 : 0;
-        if (!dir || !analysis.atr) continue;
-
-        const stop = Math.round((price - dir * 2 * analysis.atr) * 100) / 100;
-        const target = Math.round((price + dir * 3 * analysis.atr) * 100) / 100;
-        if (stop <= 0 || target <= 0) continue;
-
-        const quantity = sizePosition({
-          equityEUR: equity,
-          cashEUR: state.portfolio.cashEUR,
-          riskPct: c.riskPct,
-          maxAllocPct: c.maxAllocPct,
-          entryUSD: price,
-          stopUSD: stop,
-          fx,
-        });
-
-        if (quantity < 0.001) {
-          pushLog('info', `${symbol} : signal ${analysis.score}, mais liquidités insuffisantes.`);
-          continue;
-        }
-
-        try {
-          await apiRequest('POST', '/api/order', s, {
-            symbol,
-            name: ASSETS.find((item) => item.symbol === symbol)?.name ?? symbol,
-            side: dir === 1 ? 'ACHAT' : 'VENTE',
-            type: 'MARCHÉ',
-            quantity,
-            leverage: 1,
-            stopLoss: stop,
-            takeProfit: target,
-          });
-
-          cooldown.current.set(symbol, Date.now() + 4 * 3600_000);
-          entries += 1;
-          openCount += 1;
-
-          pushLog(
-            'buy',
-            `${symbol} : ${dir === 1 ? 'achat' : 'vente'} de ${numberFormat(quantity)} (score ${analysis.score}), stop ${stop} $, objectif ${target} $.`,
-          );
-        } catch (error) {
-          pushLog('error', `${symbol} : ordre refusé (${error instanceof Error ? error.message : 'erreur'}).`);
-        }
-      }
-
-      if (entries === 0) pushLog('info', `Analyse terminée (${c.symbols.length} valeurs) : aucune nouvelle entrée.`);
-    } catch (error) {
-      pushLog('error', error instanceof Error ? error.message : 'Erreur du robot.');
+      const res = await apiRequest<{ log: { t: number; kind: BotLog['kind']; text: string }[]; lastRun: number }>('POST', '/api/mybot/run', s, {});
+      applyLog(res.log ?? []);
+      setLastRun(res.lastRun ?? Date.now());
+    } catch {
+      // l'erreur éventuelle apparaît au prochain rafraîchissement du journal
     } finally {
-      busy.current = false;
       setRunning(false);
     }
-  }, [pushLog]);
+  }, [applyLog]);
 
-  useEffect(() => {
-    if (!cfg.enabled || !pseudo) return;
-
-    void run();
-    const id = window.setInterval(() => void run(), 60_000);
-
-    return () => window.clearInterval(id);
-  }, [cfg.enabled, pseudo, run]);
-
-  return { cfg, setCfg, log, running, lastRun, run };
+  return { cfg, setCfg, log, running, lastRun, run, marketOpen, reload: load };
 }
 
-function BotPanel({ bot, account }: { bot: ReturnType<typeof useBot>; account: Account | null }) {
+function SignalsCard({ session, onDone }: { session: Session | null; onDone: () => void }) {
+  const [items, setItems] = useState<Signal[]>([]);
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    let timer: number | undefined;
+    let stop = false;
+    const tick = async () => {
+      try {
+        const r = await fetch('/api/signals');
+        const j = (await r.json()) as { items?: Signal[] };
+        if (!stop && j.items) setItems(j.items.filter((i) => Math.abs(i.score) >= 25).slice(0, 8));
+      } catch {
+        // pas de signaux pour l'instant
+      }
+      if (!stop) timer = window.setTimeout(tick, 60_000);
+    };
+    void tick();
+    return () => {
+      stop = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
+
+  const act = async (symbol: string) => {
+    if (!session) return;
+    setBusy(symbol);
+    setMsg('');
+    try {
+      const res = await apiRequest<{ message: string }>('POST', '/api/mybot/act', session, { symbol });
+      setMsg(res.message);
+      onDone();
+    } catch (error) {
+      setMsg(error instanceof Error ? error.message : 'Ordre impossible.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="ai-card">
+      <h4 className="ai-sub">Conseils du moment</h4>
+      <p className="hint">Signaux calculés par le moteur de Warren (tendance, retour à la moyenne, cassure, momentum). « Appliquer » passe l’ordre avec stop et objectif, taille calculée selon ton risque.</p>
+      {items.length === 0 && <p className="muted">Aucun signal net pour l’instant.</p>}
+      {items.map((i) => (
+        <div className="signal-row" key={i.symbol}>
+          <b>{i.symbol}</b>
+          <span className={i.score > 0 ? 'pos' : 'neg'}>{i.verdict} ({i.score > 0 ? '+' : ''}{i.score})</span>
+          <small className="muted">{i.reasons.slice(0, 2).join(' · ')}</small>
+          <button type="button" className="btn btn-sm" disabled={!session || busy === i.symbol} onClick={() => void act(i.symbol)}>
+            {busy === i.symbol ? '…' : 'Appliquer'}
+          </button>
+        </div>
+      ))}
+      {msg && <p className="hint">{msg}</p>}
+    </div>
+  );
+}
+
+function BotPanel({ bot, account, session }: { bot: ReturnType<typeof useBot>; account: Account | null; session: Session | null }) {
   const { cfg, setCfg } = bot;
   const [symbolsText, setSymbolsText] = useState(cfg.symbols.join(', '));
 
@@ -1089,9 +1044,10 @@ function BotPanel({ bot, account }: { bot: ReturnType<typeof useBot>; account: A
         </div>
 
         <p className="hint">
-          Le robot achète quand le score de l’analyste dépasse le seuil, place un stop-loss (2 ATR) et un take-profit
-          (3 ATR), puis clôture si le signal se retourne. Il ne travaille que pendant la séance et <strong>tant que cette
-          page reste ouverte</strong>. Il se désactive à chaque rechargement.
+          Le robot achète quand le score dépasse le seuil, place un stop-loss et un objectif, puis clôture si le signal se
+          retourne. Il tourne <strong>sur le serveur</strong> : il continue quand la page est fermée ou ton ordinateur éteint
+          (tant que le serveur est allumé), pendant la séance américaine. Les stops sont aussi exécutés hors ligne.
+          {!bot.marketOpen && ' Marché fermé en ce moment.'}
         </p>
       </div>
 
@@ -1191,6 +1147,8 @@ function BotPanel({ bot, account }: { bot: ReturnType<typeof useBot>; account: A
           {bot.running ? 'Analyse…' : 'Lancer une analyse maintenant'}
         </button>
       </div>
+
+      <SignalsCard session={session} onDone={() => void bot.reload()} />
 
       <div className="ai-card">
         <h4 className="ai-sub">Journal</h4>
@@ -1343,7 +1301,7 @@ export default function StationAI() {
                     />
                   )}
                   {tab === 'entreprise' && <CompanyPanel symbol={symbol} bars={bars} />}
-                  {tab === 'robot' && <BotPanel bot={bot} account={account} />}
+                  {tab === 'robot' && <BotPanel bot={bot} account={account} session={session} />}
                   {tab === 'compte' && <AccountPanel session={session} backup={backup} />}
                 </div>
               </aside>

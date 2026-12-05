@@ -1,6 +1,4 @@
-import { useEffect, useState } from 'react';
-
-type NewsScope = 'essential' | 'macro' | 'geopolitics' | 'business' | 'markets' | 'symbol';
+import { useEffect, useMemo, useState } from 'react';
 
 type NewsItem = {
   id: string;
@@ -9,28 +7,27 @@ type NewsItem = {
   summary: string;
   time: number;
   source: string;
+  lang: string;
+  category?: 'geo' | 'macro' | 'micro';
+  score?: number;
   translated?: boolean;
+  titleOriginal?: string;
 };
 
-type Article = {
-  lines: string[];
-  note?: string;
-  translated: boolean;
-};
+type Article = { lines: string[]; link: string; source: string; translated: boolean; partial: boolean; note?: string };
 
-type ArticleState = Article | 'loading' | { error: string };
+type Scope = 'top' | 'macro' | 'micro' | 'geo' | 'symbol';
 
-const THEMES: { id: NewsScope; label: string }[] = [
-  { id: 'essential', label: 'À la une' },
-  { id: 'macro', label: 'Macroéconomie' },
-  { id: 'geopolitics', label: 'Géopolitique' },
-  { id: 'business', label: 'Entreprises' },
-  { id: 'markets', label: 'Marchés & crypto' },
-];
+const CAT_LABEL: Record<string, string> = { geo: 'Géopolitique', macro: 'Macro', micro: 'Entreprise' };
 
-function relativeTime(timestamp: number, now: number) {
-  const minutes = Math.max(0, Math.floor((now - timestamp) / 60_000));
-  if (minutes < 1) return 'à l’instant';
+const hourFmt = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+const dayFmt = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Paris' });
+const dayKey = (t: number) => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(t);
+
+function ago(time: number, now: number): string {
+  const seconds = Math.max(0, Math.floor((now - time) / 1000));
+  if (seconds < 60) return 'à l’instant';
+  const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `il y a ${minutes} min`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `il y a ${hours} h`;
@@ -38,197 +35,193 @@ function relativeTime(timestamp: number, now: number) {
 }
 
 export default function NewsModal({ symbol, onClose }: { symbol: string; onClose: () => void }) {
-  const [scope, setScope] = useState<NewsScope>('essential');
-  const [items, setItems] = useState<NewsItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [feedError, setFeedError] = useState('');
+  const [scope, setScope] = useState<Scope>('top');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [articles, setArticles] = useState<Record<string, ArticleState>>({});
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  const [articles, setArticles] = useState<Record<string, Article | 'loading' | 'error'>>({});
+  const [data, setData] = useState<{ key: string; items: NewsItem[]; error: string; at: number } | null>(null);
+
+  const key = scope === 'symbol' ? `symbol:${symbol}` : scope;
+
+  function fetchArticle(item: NewsItem) {
+    if (articles[item.id]) return;
+    setArticles((current) => ({ ...current, [item.id]: 'loading' }));
+    fetch(`/api/news/article?id=${encodeURIComponent(item.id)}`)
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || 'Erreur');
+        setArticles((current) => ({ ...current, [item.id]: body as Article }));
+      })
+      .catch(() => setArticles((current) => ({ ...current, [item.id]: 'error' })));
+  }
+
+  function toggle(item: NewsItem) {
+    const closing = openId === item.id;
+    setOpenId(closing ? null : item.id);
+    if (!closing) {
+      if (articles[item.id] === 'error') setArticles((current) => { const next = { ...current }; delete next[item.id]; return next; });
+      fetchArticle(item);
+    }
+  }
 
   useEffect(() => {
-    let timer: number | undefined;
     const controller = new AbortController();
+    let timer: number | undefined;
 
-    async function load() {
+    const load = async () => {
+      const query = scope === 'symbol' ? `scope=symbol&symbol=${encodeURIComponent(symbol)}` : `scope=${scope}`;
+
       try {
-        const query = new URLSearchParams({ scope });
-        if (scope === 'symbol') query.set('symbol', symbol);
         const response = await fetch(`/api/news?${query}`, { signal: controller.signal });
-        const body = (await response.json()) as { items?: NewsItem[]; error?: string };
-        if (!response.ok || !body.items) throw new Error(body.error || 'Actualités indisponibles.');
-        setItems(body.items.filter((item) => item.id && item.title).sort((a, b) => b.time - a.time));
-        setFeedError('');
+        const body = (await response.json()) as { items?: NewsItem[]; error?: string; updatedAt?: number };
+        if (!response.ok || !body.items) throw new Error(body.error || `Erreur ${response.status}`);
+        if (!controller.signal.aborted) setData({ key, items: body.items, error: '', at: body.updatedAt ?? Date.now() });
       } catch (error) {
         if (controller.signal.aborted) return;
-        setFeedError(error instanceof Error ? error.message : 'Actualités indisponibles.');
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          timer = window.setTimeout(load, 120_000);
-        }
+        setData((current) => ({
+          key,
+          at: Date.now(),
+          items: current?.key === key ? current.items : [],
+          error: error instanceof SyntaxError ? 'Le serveur ne propose pas encore ces actualités (mets à jour extras.mjs et relance).' : error instanceof Error ? error.message : 'Actualités indisponibles.',
+        }));
       }
-    }
 
-    setItems([]);
-    setOpenId(null);
-    setLoading(true);
-    setFeedError('');
+      if (!controller.signal.aborted) timer = window.setTimeout(load, 45_000);
+    };
+
     void load();
 
     return () => {
       controller.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [scope, symbol]);
+  }, [scope, symbol, key]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    const onKeyDown = (event: KeyboardEvent) => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKey);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('keydown', onKeyDown);
+      window.clearInterval(id);
+      window.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
 
-  const scopes = [...THEMES, { id: 'symbol' as const, label: symbol }];
+  const ready = data?.key === key;
+  const items = ready ? data.items : [];
 
-  async function toggle(item: NewsItem) {
-    if (openId === item.id) {
-      setOpenId(null);
-      return;
+  // Regroupement par jour (comme les fils d'actualité des sites boursiers).
+  const groups = useMemo(() => {
+    if (scope === 'top') return [{ label: 'Les plus importantes', items }];
+    const out: { label: string; items: NewsItem[] }[] = [];
+    for (const item of items) {
+      const k = dayKey(item.time);
+      const last = out[out.length - 1];
+      if (last && (last as { k?: string }).k === k) last.items.push(item);
+      else out.push(Object.assign({ label: dayFmt.format(item.time), items: [item] }, { k }));
     }
-    setOpenId(item.id);
-    const currentArticle = articles[item.id];
-    if (currentArticle === 'loading') return;
-    if (currentArticle && typeof currentArticle === 'object' && !('error' in currentArticle)) return;
+    return out;
+  }, [items, scope]);
 
-    setArticles((current) => ({ ...current, [item.id]: 'loading' }));
-    try {
-      const response = await fetch(`/api/news/article?id=${encodeURIComponent(item.id)}`);
-      const body = (await response.json()) as Article & { error?: string };
-      if (!response.ok) throw new Error(body.error || `Erreur ${response.status}`);
-      setArticles((current) => ({ ...current, [item.id]: body }));
-    } catch (error) {
-      setArticles((current) => ({
-        ...current,
-        [item.id]: { error: error instanceof Error ? error.message : 'Résumé indisponible.' },
-      }));
-    }
-  }
+  const scopes: { id: Scope; label: string; hint: string }[] = [
+    { id: 'top', label: 'À la une', hint: 'Les infos les plus importantes pour la bourse' },
+    { id: 'macro', label: 'Macroéconomie', hint: 'Banques centrales, inflation, emploi, croissance, pétrole' },
+    { id: 'micro', label: 'Entreprises', hint: 'Résultats, fusions, direction, produits, justice' },
+    { id: 'geo', label: 'Géopolitique', hint: 'Guerres, sanctions, élections, énergie' },
+    { id: 'symbol', label: symbol, hint: `Actualités de ${symbol} (2 derniers jours, presse financière)` },
+  ];
+  const hint = scopes.find((s) => s.id === scope)?.hint ?? '';
 
   return (
     <>
       <div className="modal-backdrop" onClick={onClose} />
-      <section className="news-modal" role="dialog" aria-modal="true" aria-label="Actualités">
+
+      <section className="news-modal zb-news" role="dialog" aria-label="Actualités">
         <header className="news-head">
           <div>
             <h2>Actualités</h2>
-            <span className="muted">Mises à jour toutes les 2 minutes · clique sur un titre pour lire le résumé</span>
+            <span className="muted">
+              {hint} · mise à jour toutes les 45 s{ready && data.at ? ` · dernière : ${hourFmt.format(data.at)}` : ''}
+            </span>
           </div>
           <button type="button" className="btn btn-sm" onClick={onClose}>
             Fermer
           </button>
         </header>
 
-        <nav className="segmented news-scopes" role="tablist" aria-label="Thèmes des actualités">
-          {scopes.map((theme) => (
+        <nav className="zb-tabs" role="tablist">
+          {scopes.map((item) => (
             <button
               type="button"
-              key={theme.id}
+              key={item.id}
               role="tab"
-              aria-selected={scope === theme.id}
-              className={scope === theme.id ? 'on' : ''}
-              aria-pressed={scope === theme.id}
+              aria-selected={scope === item.id}
+              className={scope === item.id ? 'on' : ''}
               onClick={() => {
-                setScope(theme.id);
+                setScope(item.id);
                 setOpenId(null);
               }}
             >
-              {theme.label}
+              {item.label}
             </button>
           ))}
         </nav>
 
-        <div className="news-list" aria-live="polite">
-          {loading && items.length === 0 && <div className="empty">Chargement des actualités…</div>}
-          {feedError && <div className="alert warn">{feedError}</div>}
-          {!loading && !feedError && items.length === 0 && (
-            <div className="empty">Aucune actualité récente dans ce thème.</div>
-          )}
+        <div className="news-list">
+          {!ready && <div className="empty">Chargement des actualités…</div>}
+          {ready && data.error && <div className="alert warn">{data.error}</div>}
+          {ready && !data.error && items.length === 0 && <div className="empty">Aucune actualité importante pour le moment.</div>}
 
-          {items.map((item) => {
-            const state = articles[item.id];
-            const open = openId === item.id;
+          {groups.map((group) => (
+            <div className="zb-group" key={group.label}>
+              <h3 className="zb-day">{group.label}</h3>
 
-            return (
-              <article className={`news-item ${open ? 'open' : ''}`} key={item.id}>
-                <button
-                  type="button"
-                  className="news-row"
-                  aria-expanded={open}
-                  onClick={() => void toggle(item)}
-                >
-                  <time className="news-time" dateTime={new Date(item.time).toISOString()}>
-                    {relativeTime(item.time, now)}
-                  </time>
-                  <span className="news-title">{item.title}</span>
-                  <span className="tag">{item.source}</span>
-                </button>
+              {group.items.map((item) => {
+                const open = openId === item.id;
+                const fresh = now - item.time < 15 * 60_000;
+                const art = articles[item.id];
 
-                {open && (
-                  <div className="news-body">
-                    {state === 'loading' && (
-                      <>
-                        <div className="news-summary-preview">
-                          <span>{item.summary ? 'Extrait du flux' : 'Lecture de l’article'}</span>
-                          <p>{item.summary || 'Lecture de la page éditeur et préparation du résumé…'}</p>
-                        </div>
-                        <p className="muted">Le résumé de l’article se prépare…</p>
-                      </>
-                    )}
+                return (
+                  <article key={item.id} className={`news-item zb-item ${open ? 'open' : ''}`}>
+                    <button type="button" className="zb-row" aria-expanded={open} onClick={() => toggle(item)} onMouseEnter={() => fetchArticle(item)}>
+                      <span className={`zb-time ${fresh ? 'fresh' : ''}`}>
+                        <b>{hourFmt.format(item.time)}</b>
+                        <small>{ago(item.time, now)}</small>
+                      </span>
+                      <span className="zb-title">{item.title}</span>
+                      <span className="zb-meta">
+                        {item.category && scope !== 'symbol' && <span className={`zb-cat ${item.category}`}>{CAT_LABEL[item.category]}</span>}
+                        <span className="tag">{item.source}</span>
+                      </span>
+                    </button>
 
-                    {state && typeof state === 'object' && 'error' in state && (
-                      item.summary ? (
-                        <div className="news-summary-preview">
-                          <span>Résumé du flux RSS</span>
-                          <p>{item.summary}</p>
-                        </div>
-                      ) : (
-                        <p className="alert error">{state.error}</p>
-                      )
-                    )}
-
-                    {state && typeof state === 'object' && !('error' in state) && (
-                      <>
-                        {state.note && <p className="muted">{state.note}</p>}
-                        {state.lines.length > 0 ? (
-                          <ol className="news-lines">
-                            {state.lines.map((line, index) => <li key={`${item.id}-${index}`}>{line}</li>)}
-                          </ol>
-                        ) : (
-                          <div className="news-summary-preview">
-                            <span>Extrait disponible</span>
-                            <p>{item.summary || item.title}</p>
-                          </div>
+                    {open && (
+                      <div className="news-body">
+                        {(art === undefined || art === 'loading') && <p className="muted">Lecture de l’article et traduction en français…</p>}
+                        {art === 'error' && <p>{item.summary || 'Résumé indisponible pour le moment : ouvre l’article avec le lien ci-dessous.'}</p>}
+                        {typeof art === 'object' && art.note && <p className="muted">{art.note}</p>}
+                        {typeof art === 'object' && art.lines.length > 0 && (
+                          <ul className="news-lines">
+                            {art.lines.map((line, i) => (
+                              <li key={i}>{line}</li>
+                            ))}
+                          </ul>
                         )}
-                      </>
+                        <div className="news-foot">
+                          <a href={item.link} target="_blank" rel="noopener noreferrer">
+                            Lire l’article complet sur {item.source} ↗
+                          </a>
+                          {item.translated && <small className="muted"> · traduit automatiquement de l’anglais</small>}
+                        </div>
+                      </div>
                     )}
-
-                    <div className="news-foot">
-                      <a href={item.link} target="_blank" rel="noopener noreferrer">
-                        Lire l’article complet chez {item.source} ↗
-                      </a>
-                      {item.translated && <small className="muted"> · traduit automatiquement de l’anglais</small>}
-                    </div>
-                  </div>
-                )}
-              </article>
-            );
-          })}
+                  </article>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </section>
     </>

@@ -286,13 +286,16 @@ export const SWING_STRATEGIES = ['trend', 'meanrev', 'breakout', 'momentum'];
    --------------------------------------------------------- */
 
 /** Rejoue une stratégie. Retourne les trades { i, R } (R = multiple du risque initial). */
-export function simulate(S, name, minSig = 0.5, from = 210) {
+export function simulate(S, name, minSig = 0.5, from = 210, opts = {}) {
+  const sm = opts.stopMul ?? 1;
+  const tm = opts.targetMul ?? 1;
+  const hm = opts.holdMul ?? 1;
   const fn = STRATEGIES[name];
   const trades = [];
   let i = from;
 
   while (i < S.n - 2) {
-    const s = fn(S, i);
+    const s = opts.sigs ? opts.sigs[i] : fn(S, i);
     if (!s || Math.abs(s.sig) < minSig || !(S.atr[i] > 0)) {
       i += 1;
       continue;
@@ -300,20 +303,20 @@ export function simulate(S, name, minSig = 0.5, from = 210) {
 
     const dir = Math.sign(s.sig);
     const entry = S.close[i];
-    const risk = s.stopATR * S.atr[i];
+    const risk = s.stopATR * sm * S.atr[i];
     const stop = entry - dir * risk;
-    const target = entry + dir * s.targetATR * S.atr[i];
+    const target = entry + dir * s.targetATR * tm * S.atr[i];
     let R = null;
     let j = i + 1;
 
-    for (; j <= Math.min(S.n - 1, i + s.hold); j++) {
+    for (; j <= Math.min(S.n - 1, i + Math.round(s.hold * hm)); j++) {
       const hitStop = dir > 0 ? S.low[j] <= stop : S.high[j] >= stop;
       const hitTarget = dir > 0 ? S.high[j] >= target : S.low[j] <= target;
       if (hitStop) { R = -1; break; }
-      if (hitTarget) { R = s.targetATR / s.stopATR; break; }
+      if (hitTarget) { R = (s.targetATR * tm) / (s.stopATR * sm); break; }
     }
     if (R === null) {
-      const exit = S.close[Math.min(S.n - 1, i + s.hold)];
+      const exit = S.close[Math.min(S.n - 1, i + Math.round(s.hold * hm))];
       R = ((exit - entry) * dir) / risk;
     }
 
@@ -322,6 +325,14 @@ export function simulate(S, name, minSig = 0.5, from = 210) {
   }
 
   return trades;
+}
+
+/** Précalcule les signaux d'une stratégie sur toute la série (réutilisés par toutes les variantes de paramètres). */
+export function precompute(S, name, from = 210) {
+  const fn = STRATEGIES[name];
+  const out = new Array(S.n).fill(null);
+  for (let i = from; i < S.n - 2; i++) out[i] = fn(S, i);
+  return out;
 }
 
 export function statsOf(trades) {
@@ -333,6 +344,7 @@ export function statsOf(trades) {
 
 /** Simulation de Monte-Carlo sur les multiples de risque : distribution du capital final et du pire repli. */
 export function monteCarlo(Rs, riskPct, tradesPerPath = 60, paths = 800) {
+  // paths peut aller jusqu'à plusieurs millions (boucle serrée, ~1 s par million de trajectoires de 60 trades)
   if (Rs.length < 20) return null;
   const finals = [];
   let ruin = 0;

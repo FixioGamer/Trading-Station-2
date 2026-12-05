@@ -34,10 +34,10 @@
 
 import crypto from 'node:crypto';
 import {
-  STRATEGIES, SWING_STRATEGIES, simulate, statsOf, monteCarlo, regimeOf, sectorOf,
+  STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './Engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
+} from './engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 
 const UNIVERSE = [
@@ -45,6 +45,9 @@ const UNIVERSE = [
   'ORCL', 'CRM', 'ADBE', 'PLTR', 'UBER', 'JPM', 'BAC', 'GS', 'V', 'MA',
   'XOM', 'CVX', 'LLY', 'JNJ', 'UNH', 'ABBV', 'WMT', 'COST', 'KO', 'PG',
   'CAT', 'BA', 'DIS', 'SPY', 'QQQ', 'IWM', 'GLD', 'XLF', 'XLK', 'SMH',
+  'INTC', 'QCOM', 'CSCO', 'IBM', 'NOW', 'PANW', 'CRWD', 'MS', 'AXP', 'BLK',
+  'COP', 'SLB', 'MRK', 'PFE', 'AMGN', 'DE', 'GE', 'HON', 'UPS', 'RTX',
+  'LMT', 'PEP', 'MCD', 'NKE', 'SBUX', 'ABNB', 'BKNG', 'XLE', 'XLV', 'USO',
 ];
 const SCALP_LIST = ['NVDA', 'TSLA', 'AAPL', 'AMD', 'META', 'AMZN', 'MSFT', 'SPY', 'QQQ', 'PLTR'];
 
@@ -56,12 +59,12 @@ const ALL_STRATS = ['trend', 'meanrev', 'breakout', 'momentum', 'scalp', 'event'
 
 const CYCLE_MS = 30_000;
 const BACKTEST_EVERY_MS = 12 * 3600_000;
-const MAX_POSITIONS = 8;
-const MAX_PER_SECTOR = 3;
-const BASE_RISK = 0.0075; // part du capital risquée par trade
-const MAX_OPEN_RISK = 0.06; // risque total ouvert maximum
-const MAX_MARGIN_PCT = 0.12; // marge maximale par position
-const DAILY_LOSS_STOP = 0.03;
+const MAX_POSITIONS = 10;
+const MAX_PER_SECTOR = 4;
+const BASE_RISK = 0.012; // part du capital risquée par trade
+const MAX_OPEN_RISK = 0.15; // risque total ouvert maximum
+const MAX_MARGIN_PCT = 0.2; // marge maximale par position
+const DAILY_LOSS_STOP = 0.06;
 const ENTRY_MIN = 0.45;
 const LOG_MAX = 100;
 const LESSON_MAX = 40;
@@ -101,6 +104,7 @@ export function startBot(ctx) {
   const pseudo = rawPseudo.toLowerCase();
   const universe = UNIVERSE.filter((s) => symbolSet.has(s));
   const scalpList = SCALP_LIST.filter((s) => symbolSet.has(s));
+  const trainList = universe;
   let generated = '';
 
   let pin = (process.env.BOT_PIN || '').trim();
@@ -222,12 +226,33 @@ export function startBot(ctx) {
     status.backtesting = true;
 
     try {
-      const THRESH = [0.4, 0.5, 0.6, 0.7];
-      const pool = {}; // strat -> seuil -> { all: [R], oos: [R] }
+      const THRESH = [0.35, 0.45, 0.55, 0.65];
+      const SM = [0.7, 1, 1.4];
+      const TM = [0.7, 1, 1.5, 2];
+      const pool = {}; // strat -> clé "seuil|stop|cible" -> { all: [R], oos: [R] }
       const edge = {};
       let samples = 0;
+      let sims = 0;
 
-      for (const symbol of universe) {
+      const lab = async (strat, S, split, perSymbol) => {
+        const sigs = precompute(S, strat);
+        for (const th of THRESH) {
+          for (const sm of SM) {
+            for (const tm of TM) {
+              const trades = simulate(S, strat, th, 210, { sigs, stopMul: sm, targetMul: tm });
+              sims += trades.length;
+              const bucket = ((pool[strat] ??= {})[`${th}|${sm}|${tm}`] ??= { th, sm, tm, all: [], oos: [] });
+              for (const t of trades) {
+                bucket.all.push(t.R);
+                if (t.i >= split) bucket.oos.push(t.R);
+                if (perSymbol && th === 0.45 && sm === 1 && tm === 1.5) perSymbol.push(t.R);
+              }
+            }
+          }
+        }
+      };
+
+      for (const symbol of trainList) {
         let S;
         try {
           S = (await data.series(symbol, '1day', 1500)).S;
@@ -237,70 +262,85 @@ export function startBot(ctx) {
         if (S.n < 320) continue;
         samples += S.n;
         const split = Math.floor(S.n * 0.7);
-        let sumR = 0;
-        let n = 0;
+        const mine = [];
+        for (const strat of SWING_STRATEGIES) await lab(strat, S, split, mine);
+        edge[symbol] = { n: mine.length, avgR: mine.length ? round(mine.reduce((a, r) => a + r, 0) / mine.length, 3) : 0 };
 
-        for (const strat of SWING_STRATEGIES) {
-          for (const th of THRESH) {
-            const trades = simulate(S, strat, th);
-            const bucket = ((pool[strat] ??= {})[th] ??= { all: [], oos: [] });
-            for (const t of trades) {
-              bucket.all.push(t.R);
-              if (t.i >= split) bucket.oos.push(t.R);
+        if (scalpList.includes(symbol)) {
+          try {
+            const S5 = (await data.series(symbol, '5min', 4000)).S;
+            if (S5.n > 600) {
+              samples += S5.n;
+              await lab('scalp', S5, Math.floor(S5.n * 0.7), null);
             }
-            if (th === 0.5) {
-              for (const t of trades) { sumR += t.R; n += 1; }
-            }
+          } catch {
+            // pas d'historique intraday pour ce titre
           }
         }
-
-        edge[symbol] = { n, avgR: n ? round(sumR / n, 3) : 0 };
-        await new Promise((resolve) => setTimeout(resolve, 80));
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
 
       if (samples < 4000) throw new Error('historique insuffisant');
 
       const allR = [];
 
-      for (const strat of SWING_STRATEGIES) {
+      for (const strat of [...SWING_STRATEGIES, 'scalp']) {
         let best = null;
-        for (const th of THRESH) {
-          const b = pool[strat]?.[th];
-          if (!b || b.oos.length < 25) continue;
-          const o = b.oos.reduce((a, r) => a + r, 0) / b.oos.length;
-          if (!best || o > best.o) best = { th, o, b };
+        for (const b of Object.values(pool[strat] ?? {})) {
+          if (b.oos.length < 30 || b.all.length < 80) continue;
+          const mo = b.oos.reduce((a, r) => a + r, 0) / b.oos.length;
+          const ma = b.all.reduce((a, r) => a + r, 0) / b.all.length;
+          const score = Math.min(mo, ma * 1.5); // doit tenir dans le passé ET hors échantillon
+          if (!best || score > best.score) best = { ...b, mo, score };
         }
-        const pick = best ?? (pool[strat]?.[0.5] ? { th: 0.5, o: statsOf(pool[strat][0.5].oos.map((R) => ({ R }))).avgR, b: pool[strat][0.5] } : null);
-        if (!pick) continue;
+        if (!best) continue;
 
-        const all = statsOf(pick.b.all.map((R) => ({ R })));
-        const target = clamp(0.4 + 1.8 * pick.o, 0.1, 2);
-        const live = brain.strat[strat].live;
-        const wLive = live.n >= 6 ? clamp(0.4 + 1.8 * live.ewma, 0.1, 2) : null;
+        const all = statsOf(best.all.map((R) => ({ R })));
+        const target = clamp(0.4 + 1.8 * best.mo, 0.1, 2);
+        const st = brain.strat[strat];
+        const L = st.live;
+        const wLive = L.n >= 6 ? clamp(0.4 + 1.8 * L.ewma, 0.1, 2) : null;
 
-        brain.strat[strat].minSig = pick.th;
-        brain.strat[strat].bt = { n: all.n, win: round(all.win, 2), avgR: round(all.avgR, 3), oos: round(pick.o, 3), oosN: pick.b.oos.length };
-        brain.strat[strat].w = round(wLive === null ? target : 0.4 * target + 0.6 * wLive, 2);
-        if (brain.strat[strat].w > 0.2) allR.push(...pick.b.all);
+        st.minSig = best.th;
+        st.stopMul = best.sm;
+        st.targetMul = best.tm;
+        st.bt = { n: all.n, win: round(all.win, 2), avgR: round(all.avgR, 3), oos: round(best.mo, 3), oosN: best.oos.length };
+        st.w = round(wLive === null ? target : 0.4 * target + 0.6 * wLive, 2);
+        if (st.w > 0.2) allR.push(...best.all);
+      }
+
+      // Monte-Carlo : plusieurs centaines de milliers de trajectoires de 60 trades.
+      let mc = null;
+      const runs = [];
+      for (let k = 0; k < 4 && allR.length >= 20; k++) {
+        runs.push(monteCarlo(allR, BASE_RISK, 60, 250_000));
+        sims += 250_000;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      if (runs.length) {
+        const avg = (key) => round(runs.reduce((a, r) => a + r[key], 0) / runs.length, 3);
+        mc = { p5: avg('p5'), p50: avg('p50'), p95: avg('p95'), probDD12: avg('probDD12'), probDD25: avg('probDD25'), paths: runs.length * 250_000 };
       }
 
       brain.edge = edge;
-      brain.mc = monteCarlo(allR, BASE_RISK);
+      brain.mc = mc;
       brain.trained += 1;
+      brain.simCount = (brain.simCount ?? 0) + sims;
       brain.lastBacktest = Date.now();
       brain.generation += 1;
-      brain.backtest = { samples, symbols: Object.keys(edge).length };
+      brain.backtest = { samples, symbols: Object.keys(edge).length, sims };
 
-      const ranked = SWING_STRATEGIES.filter((s) => brain.strat[s].bt).sort((a, b) => brain.strat[b].bt.oos - brain.strat[a].bt.oos);
+      const ranked = [...SWING_STRATEGIES, 'scalp'].filter((s) => brain.strat[s].bt).sort((a, b) => brain.strat[b].bt.oos - brain.strat[a].bt.oos);
       const best = ranked[0];
       if (best) {
+        const st = brain.strat[best];
         lesson(
-          `Entraînement n°${brain.trained} : ${samples.toLocaleString('fr-FR')} bougies rejouées sur ${brain.backtest.symbols} valeurs. ` +
-            `Meilleure stratégie hors échantillon : « ${STRAT_LABEL[best]} » (${brain.strat[best].bt.oos >= 0 ? '+' : ''}${brain.strat[best].bt.oos} R par trade, seuil ${brain.strat[best].minSig}). ` +
-            (brain.mc ? `Monte-Carlo : risque de repli > 12 % sur 60 trades = ${Math.round(brain.mc.probDD12 * 100)} %.` : ''),
+          `Entraînement n°${brain.trained} : ${sims.toLocaleString('fr-FR')} simulations (${samples.toLocaleString('fr-FR')} bougies, ${brain.backtest.symbols} valeurs, ${THRESH.length * SM.length * TM.length} réglages par stratégie). ` +
+            `Meilleure : « ${STRAT_LABEL[best]} » ${st.bt.oos >= 0 ? '+' : ''}${st.bt.oos} R/trade hors échantillon (seuil ${st.minSig}, stop ×${st.stopMul}, objectif ×${st.targetMul}). ` +
+            (mc ? `Monte-Carlo ${mc.paths.toLocaleString('fr-FR')} trajectoires : repli > 12 % = ${Math.round(mc.probDD12 * 100)} %.` : ''),
         );
       }
-      log('—', 'Apprentissage', `Simulation terminée : ${samples.toLocaleString('fr-FR')} bougies, poids des stratégies mis à jour.`);
+      log('—', 'Apprentissage', `${sims.toLocaleString('fr-FR')} simulations terminées (total ${brain.simCount.toLocaleString('fr-FR')}) : réglages et poids mis à jour.`);
     } catch (error) {
       console.warn('Warren, simulation :', error.message);
     } finally {
@@ -453,7 +493,7 @@ export function startBot(ctx) {
 
       const atr = c.S.atr[c.S.n - 1];
       if (!(atr > 0)) continue;
-      out.push({ symbol, strat: c.strat, tf: c.tf, dir, adj, sig: c.sig, why, stopATR: c.stopATR, targetATR: c.targetATR, hold: c.hold, atr, price: c.S.close[c.S.n - 1], earningsSoon: ern.soon });
+      out.push({ symbol, strat: c.strat, tf: c.tf, dir, adj, sig: c.sig, why, stopATR: c.stopATR * (brain.strat[c.strat].stopMul ?? 1), targetATR: c.targetATR * (brain.strat[c.strat].targetMul ?? 1), hold: c.hold, atr, price: c.S.close[c.S.n - 1], earningsSoon: ern.soon });
     }
 
     out.sort((a, b) => b.adj - a.adj);
@@ -592,9 +632,15 @@ export function startBot(ctx) {
         watch.push({ symbol, strat: c.strat, dir: c.dir, score: round(c.adj, 2) });
         if (c.adj < ENTRY_MIN) continue;
 
+        // Résultats proches : Warren décide lui-même. Il ne s'abstient plus, il estime.
+        // Il joue la publication seulement si la conviction est forte ; sans levier (risque de gap), taille réduite.
+        let earningsPlay = false;
         if (c.earningsSoon) {
-          log(symbol, 'Évité', `Signal « ${STRAT_LABEL[c.strat]} », mais résultats d’entreprise dans moins de 36 h.`);
-          continue;
+          if (c.adj < 0.7) {
+            log(symbol, 'Évité', `Résultats d’entreprise proches et conviction insuffisante (${round(c.adj, 2)} < 0,7) : je n’ai pas assez d’avantage pour jouer la publication.`);
+            continue;
+          }
+          earningsPlay = true;
         }
 
         const sector = sectorOf(symbol);
@@ -613,10 +659,11 @@ export function startBot(ctx) {
         if (c.adj >= 1.0 && regime.maxLeverage >= 3 && drawdown < 0.03 && brain.strat[c.strat].live.ewma >= 0) leverage = 3;
         if (c.strat === 'scalp') leverage = Math.min(leverage, 2);
         if (mins >= 900) leverage = 1;
+        if (earningsPlay) leverage = 1;
 
         const entry = c.price * (c.dir > 0 ? 1.0005 : 0.9995);
         const riskPx = c.stopATR * c.atr;
-        const riskEUR = equity * BASE_RISK * riskMult * clamp(brain.strat[c.strat].w, 0.5, 1.5);
+        const riskEUR = equity * BASE_RISK * riskMult * clamp(brain.strat[c.strat].w, 0.5, 1.5) * (earningsPlay ? 0.6 : 1) * (c.adj >= 1 ? 1.4 : 1);
         const openRisk = Object.values(brain.open).reduce((a, x) => a + (x.riskEUR ?? 0), 0);
         if (openRisk + riskEUR > equity * MAX_OPEN_RISK) continue;
 
@@ -635,7 +682,7 @@ export function startBot(ctx) {
         log(
           symbol,
           `${c.dir > 0 ? 'Achat' : 'Vente à découvert'} ${qty} ×${leverage}`,
-          `${STRAT_LABEL[c.strat]} (${c.tf}), conviction ${round(c.adj, 2)} : ${c.why.slice(0, 4).join(' · ')}. Stop ${stop.toFixed(2)} · objectif ${target.toFixed(2)}.`,
+          `${earningsPlay ? 'PARI SUR LES RÉSULTATS · ' : ''}${STRAT_LABEL[c.strat]} (${c.tf}), conviction ${round(c.adj, 2)} : ${c.why.slice(0, 4).join(' · ')}. Stop ${stop.toFixed(2)} · objectif ${target.toFixed(2)}.`,
         );
       }
 
@@ -680,6 +727,7 @@ export function startBot(ctx) {
         brain: {
           generation: brain.generation,
           trained: brain.trained,
+          simCount: brain.simCount ?? 0,
           lastBacktest: brain.lastBacktest,
           backtesting: status.backtesting,
           backtest: brain.backtest,
