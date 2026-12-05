@@ -12,6 +12,47 @@
 const UA = 'Mozilla/5.0 (compatible; TradingStation/1.0)';
 const TTL_MS = 5 * 60_000;
 
+const TITLES = [
+  [/non[- ]?farm.*(payroll|employment)|nfp/i, 'Créations d’emplois non agricoles (NFP)'],
+  [/adp.*employment/i, 'Emplois privés ADP'],
+  [/unemployment rate/i, 'Taux de chômage'],
+  [/unemployment claims|jobless claims/i, 'Inscriptions hebdomadaires au chômage'],
+  [/core cpi/i, 'Inflation CPI hors énergie et alimentation'],
+  [/\bcpi\b/i, 'Inflation (CPI)'],
+  [/core ppi/i, 'PPI de base'],
+  [/\bppi\b/i, 'Prix à la production (PPI)'],
+  [/core pce/i, 'Inflation PCE de base'],
+  [/pce/i, 'Inflation PCE'],
+  [/fomc.*(statement|minutes)|fed.*minutes/i, 'Fed : communiqué / minutes'],
+  [/fomc.*press|fed chair/i, 'Fed : conférence de presse'],
+  [/federal funds rate|fed.*interest rate|interest rate decision/i, 'Décision de taux'],
+  [/main refinancing|ecb.*rate/i, 'BCE : décision de taux'],
+  [/ecb.*press|lagarde/i, 'BCE : conférence de presse'],
+  [/retail sales/i, 'Ventes au détail'],
+  [/\bgdp\b/i, 'PIB'],
+  [/ism manufacturing/i, 'ISM manufacturier'],
+  [/ism services|non-manufacturing/i, 'ISM services'],
+  [/pmi/i, 'Indice PMI'],
+  [/consumer (confidence|sentiment)/i, 'Confiance des consommateurs'],
+  [/crude oil inventories/i, 'Stocks de pétrole brut'],
+  [/durable goods/i, 'Commandes de biens durables'],
+  [/housing starts|building permits/i, 'Mises en chantier / permis de construire'],
+  [/jolts|job openings/i, 'Offres d’emploi (JOLTS)'],
+  [/trade balance/i, 'Balance commerciale'],
+  [/industrial production/i, 'Production industrielle'],
+  [/average hourly earnings/i, 'Salaire horaire moyen'],
+];
+
+function frTitle(title) {
+  for (const [re, fr] of TITLES) {
+    if (re.test(title)) {
+      const period = /\b(m\/m|q\/q|y\/y)\b/i.exec(title);
+      return period ? `${fr} (${period[1].toLowerCase()})` : fr;
+    }
+  }
+  return title;
+}
+
 /** Sens d'une publication pour les actions : +1 = un chiffre plus haut que prévu est favorable. */
 function polarity(title) {
   if (/unemployment|jobless|claims/i.test(title)) return -1;
