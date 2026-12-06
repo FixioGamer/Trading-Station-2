@@ -104,7 +104,7 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel } from './useIndices';
-import { Logo } from './Logo';
+import { Logo } from './logo';
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
