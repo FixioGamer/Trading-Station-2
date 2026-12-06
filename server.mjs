@@ -39,10 +39,10 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './calendar.mjs';
+import { registerCalendar } from './Calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
-import { startBot } from './bot.mjs';
+import { startBot } from './Bot.mjs';
 import { startUserBots } from './userbots.mjs';
 
 dotenv.config();
