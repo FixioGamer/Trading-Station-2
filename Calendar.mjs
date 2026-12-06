@@ -108,12 +108,13 @@ async function fromFmp(from, to) {
     .map((e) => {
       const t = Date.parse(`${String(e.date).replace(' ', 'T')}Z`);
       const impact = impactOf(e.impact);
-      if (!Number.isFinite(t) || impact === 'low') return null;
+      if (!Number.isFinite(t)) return null;
       const currency = e.currency || COUNTRY_TO_CCY[e.country] || e.country || '';
       return {
         id: `fmp|${e.date}|${e.event}|${e.country}`,
         time: t,
         currency,
+        country: e.country || null,
         title: String(e.event),
         raw: String(e.event),
         impact,
@@ -134,7 +135,7 @@ async function fromFaire() {
       for (const e of data) {
         const t = Date.parse(e.date);
         const impact = impactOf(e.impact);
-        if (!Number.isFinite(t) || impact === 'low' || /holiday/i.test(e.impact || '')) continue;
+        if (!Number.isFinite(t) || /holiday/i.test(e.impact || '')) continue;
         out.push({
           id: `ff|${e.date}|${e.title}|${e.country}`,
           time: t,
@@ -159,7 +160,7 @@ function recurring(now) {
   const out = [];
   const base = new Date(now);
   base.setUTCHours(0, 0, 0, 0);
-  for (let i = -9; i < 14; i++) {
+  for (let i = -15; i < 15; i++) {
     const d = new Date(base.getTime() + i * 86400_000);
     const dow = d.getUTCDay();
     const mk = (hhmmUtc, title, impact) => {
@@ -236,7 +237,7 @@ async function fillFromFred(events, now) {
 
   for (const e of events) {
     if (e.currency !== 'USD') continue;
-    if (e.time > now - 90_000 || now - e.time > 12 * 86400_000) continue;
+    if (e.time > now - 90_000 || now - e.time > 16 * 86400_000) continue;
     if (e.actual) continue;
 
     const rule = FRED_RULES.find((r) => r.re.test(e.raw) && !(r.notRe && r.notRe.test(e.raw)));
@@ -297,7 +298,7 @@ export async function loadCalendar() {
 
   inflight = (async () => {
     const now = Date.now();
-    const from = ymd(new Date(now - 9 * 86400_000));
+    const from = ymd(new Date(now - 15 * 86400_000));
     const to = ymd(new Date(now + 14 * 86400_000));
     let events = [];
     let source = '';

@@ -1356,3 +1356,54 @@ body {
 .sr-group{margin:8px 0 10px}
 .sr-group h4{margin:0 0 4px;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted,#8d8a80)}
 .sr-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}
+.brand-logo{flex:none;display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,.35))}
+
+/* Finances */
+.fin-controls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 8px}
+.fin-scroll{overflow-x:auto}
+.fin-table{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+.fin-table th{font-weight:600;color:var(--muted,#8d8a80);text-align:right;padding:5px 8px;white-space:nowrap}
+.fin-table td{text-align:right;padding:5px 8px;border-top:1px solid var(--line,rgba(255,255,255,.07));white-space:nowrap}
+.fin-table td:first-child,.fin-table th:first-child{text-align:left;position:sticky;left:0;background:var(--surface,#1a1a18)}
+.fin-table td.neg{color:var(--neg,#f6465d)}
+
+/* Calendrier économique : 6 colonnes, drapeaux, statuts */
+.cal-head.eco,.cal-row.eco{grid-template-columns:62px minmax(0,1fr) 92px 64px 84px 84px}
+.cal-range{margin-bottom:10px;flex-wrap:wrap}
+.cal-filters{flex-wrap:wrap}
+.cal-filters input[type=search]{flex:1;min-width:200px}
+.cal-flag{font-size:16px;line-height:1}
+.cal-name{display:flex;flex-direction:column;min-width:0}
+.cal-status{font-size:10.5px;color:var(--muted,#8d8a80)}
+.cal-status.ok{color:var(--pos,#2ebd85)}
+.cal-status.wait{color:#e0a458}
+.cal-row.eco.past.done{opacity:.95}
+.cal-row.eco .cal-val.actual{font-weight:650}
+@media (max-width:760px){.cal-head.eco,.cal-row.eco{grid-template-columns:50px minmax(0,1fr) 70px 60px}.cal-head.eco span:nth-child(n+4),.cal-row.eco>span:nth-child(n+4){display:none}}
+
+/* Actualités : filtres, tags, pagination */
+.news-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 8px}
+.news-filters .input{width:auto;min-width:150px}
+.news-filters input[type=search]{flex:1;min-width:220px}
+.news-count{font-size:12px;margin-left:auto}
+.news-when{margin:0 0 6px;font-size:12px;color:var(--muted,#8d8a80)}
+.news-tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.tag-btn{cursor:pointer;border:0}
+.tag-btn:hover{outline:1px solid var(--accent,#d9ab55)}
+.news-more{display:flex;justify-content:center;padding:14px}
+
+/* Centre de contrôle Warren */
+.admin-center{border:1px solid var(--accent,#d9ab55);border-radius:12px;padding:14px;margin:14px 0;background:rgba(217,171,85,.04)}
+.admin-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.admin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.admin-grid>div{display:flex;flex-direction:column;gap:2px;background:rgba(255,255,255,.03);padding:8px 10px;border-radius:8px}
+.admin-grid strong{font-variant-numeric:tabular-nums}
+.ver-row{display:grid;grid-template-columns:48px 1fr;gap:2px 10px;padding:6px 0;border-bottom:1px solid var(--line,rgba(255,255,255,.07))}
+.ver-row small{grid-column:2;color:var(--muted,#8d8a80)}
+.tech-log{max-height:260px;overflow:auto;font-size:12px}
+.tech-row{display:grid;grid-template-columns:84px 52px 1fr;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.tech-error b{color:#f6465d}.tech-warn b{color:#e0a458}.tech-info b{color:#7fb6d9}
+.st-pill{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:9px;font-size:10.5px;background:rgba(255,255,255,.08)}
+.st-validée{background:rgba(46,189,133,.18);color:#2ebd85}.st-validation{background:rgba(127,182,217,.18);color:#7fb6d9}
+.st-simulation,.st-développement{background:rgba(224,164,88,.15);color:#e0a458}.st-suspendue,.st-abandonnée{background:rgba(246,70,93,.15);color:#f6465d}
+.st-metrics{display:block;font-size:10.5px;margin-top:2px}

@@ -104,6 +104,7 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel } from './useIndices';
+import { Logo } from './Logo';
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
@@ -433,8 +434,8 @@ function LoginScreen({
       <div className="login-wrap" style={loginWrapStyle}>
         <div className="login-card panel auth-choose" style={loginCardStyle}>
           <div className="brand">
-            <div className="brand-mark" aria-hidden="true">T</div>
-            <div className="brand-name">Trading Station</div>
+            <Logo size={32} />
+            <div className="brand-name">Meridian</div>
           </div>
 
           <h1 className="auth-title">Bienvenue</h1>
@@ -466,8 +467,8 @@ function LoginScreen({
     <div className="login-wrap" style={loginWrapStyle}>
       <div className="login-card panel" style={loginCardStyle}>
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">T</div>
-          <div className="brand-name">Trading Station</div>
+          <Logo size={32} />
+          <div className="brand-name">Meridian</div>
         </div>
 
         <button
@@ -676,6 +677,7 @@ function App() {
   const [showRSI, setShowRSI] = useState(true);
   const [showMACD, setShowMACD] = useState(true);
   const [showAutoSR, setShowAutoSR] = useState(true);
+  const [srMulti, setSrMulti] = useState(false);
 
   const [indPrefs, setIndPrefs] = useState<IndicatorPrefs>(loadIndicatorPrefs);
   const [indQuery, setIndQuery] = useState('');
@@ -759,7 +761,7 @@ function App() {
   });
 
   useEffect(() => {
-    if (!showAutoSR) return;
+    if (!showAutoSR || !srMulti) return;
     const controller = new AbortController();
     const symbol = selectedAsset.symbol;
 
@@ -772,12 +774,19 @@ function App() {
     });
 
     return () => controller.abort();
-  }, [selectedAsset.symbol, showAutoSR]);
+  }, [selectedAsset.symbol, showAutoSR, srMulti]);
 
   const autoLevels = useMemo(() => {
     if (!showAutoSR) return [] as AutoLevel[];
     const out: AutoLevel[] = [];
     const add = (tf: LevelTf, list: AutoLevel[]) => list.forEach((level) => out.push({ ...level, tf }));
+
+    // Par défaut : uniquement les niveaux de l'unité de temps affichée (ils changent avec la période).
+    if (!srMulti) {
+      const own: LevelTf = period === '1month' ? 'month' : period === '1week' ? 'week' : period === '1day' ? 'day' : 'now';
+      add(own, computeAutoLevels(bars, 3, period));
+      return out;
+    }
 
     if (tfBars.symbol === selectedAsset.symbol) {
       add('month', computeAutoLevels(tfBars.month, 2, '1month'));
@@ -787,7 +796,7 @@ function App() {
     if (!['1day', '1week', '1month'].includes(period)) add('now', computeAutoLevels(bars, 3, period));
 
     return out;
-  }, [bars, showAutoSR, period, tfBars, selectedAsset.symbol]);
+  }, [bars, showAutoSR, srMulti, period, tfBars, selectedAsset.symbol]);
 
   const livePositions = useMemo(
     () =>
@@ -2327,7 +2336,7 @@ function App() {
     const link = document.createElement('a');
 
     link.href = url;
-    link.download = `trading-station-${session?.pseudo ?? 'compte'}-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `meridian-${session?.pseudo ?? 'compte'}-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
 
     URL.revokeObjectURL(url);
@@ -2344,8 +2353,8 @@ function App() {
   useEffect(() => {
     const priceText = chartPrice !== undefined ? moneyUSD(chartPrice) : null;
     document.title = priceText
-      ? `${selectedAsset.symbol} ${priceText} · Trading Station`
-      : `${selectedAsset.symbol} · Trading Station`;
+      ? `${selectedAsset.symbol} ${priceText} · Meridian`
+      : `${selectedAsset.symbol} · Meridian`;
   }, [selectedAsset.symbol, chartPrice]);
 
   const delayed = serverInfo.delayMinutes > 0;
@@ -2387,6 +2396,7 @@ function App() {
     { label: 'Bollinger', active: showBollinger, toggle: () => setShowBollinger((v) => !v), color: '#8e95f0' },
     { label: 'Volume', active: showVolume, toggle: () => setShowVolume((v) => !v), color: '#7c8db3' },
     { label: 'S/R auto', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), color: '#2ebd85' },
+    { label: 'S/R multi-échelles', active: showAutoSR && srMulti, toggle: () => { setShowAutoSR(true); setSrMulti((v) => !v); }, color: '#a78bfa' },
   ];
 
   const sortHeader = (key: SortKey, label: string, numeric = false) => (
@@ -2430,8 +2440,8 @@ function App() {
         <div className="login-wrap" style={loginWrapStyle}>
           <div className="login-card panel" style={loginCardStyle}>
             <div className="brand">
-              <div className="brand-mark" aria-hidden="true">T</div>
-              <div className="brand-name">Trading Station</div>
+              <Logo size={32} />
+              <div className="brand-name">Meridian</div>
             </div>
             <h1>Connexion au compte « {session.pseudo} »…</h1>
             {bootError && <div className="alert warn">{bootError}</div>}
@@ -2800,9 +2810,9 @@ function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">T</div>
+          <Logo size={32} />
           <div>
-            <div className="brand-name">Trading Station</div>
+            <div className="brand-name">Meridian</div>
           </div>
         </div>
 

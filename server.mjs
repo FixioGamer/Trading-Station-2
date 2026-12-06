@@ -39,9 +39,10 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './Calendar.mjs';
+import { registerCalendar } from './calendar.mjs';
 import { registerIndices } from './indices.mjs';
-import { startBot } from './Bot.mjs';
+import { registerFinancials } from './financials.mjs';
+import { startBot } from './bot.mjs';
 import { startUserBots } from './userbots.mjs';
 
 dotenv.config();
@@ -743,44 +744,81 @@ async function buildHistory(symbol, interval) {
   if (settings.years) start.setUTCFullYear(start.getUTCFullYear() - settings.years);
   if (settings.days) start.setUTCDate(start.getUTCDate() - settings.days);
 
-  const baseUrl = new URL(
-    `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars`,
-  );
-  baseUrl.searchParams.set('timeframe', settings.timeframe);
-  baseUrl.searchParams.set('start', start.toISOString());
-  baseUrl.searchParams.set('end', end.toISOString());
-  baseUrl.searchParams.set('limit', '10000');
-  baseUrl.searchParams.set('sort', 'asc');
-  baseUrl.searchParams.set('feed', FEED);
-  // « split » : comme TradingView par défaut.
-  baseUrl.searchParams.set('adjustment', 'split');
+  // Cause de l'erreur « Limite de pages atteinte » en 1 h / 4 h : Alpaca renvoie, sur une longue
+  // période intraday, un grand nombre de pages presque vides (le curseur avance par tranches de
+  // temps, pas par paquets de 10 000 bougies) et l'ancien plafond de 10 pages était dépassé.
+  // Correction : la période est découpée en fenêtres indépendantes, téléchargées en parallèle,
+  // chacune paginée avec un plafond large, puis fusionnées et dédoublonnées. Aucun historique n'est raccourci.
+  const intraday = INTRADAY.includes(interval);
+  const windowDays = intraday ? 45 : 36500;
+  const windows = [];
+  for (let cursor = new Date(start); cursor < end; ) {
+    const next = new Date(Math.min(end.getTime(), cursor.getTime() + windowDays * 86400_000));
+    windows.push([new Date(cursor), next]);
+    cursor = next;
+  }
 
-  const allBars = [];
-  let pageToken = null;
   let pages = 0;
 
-  do {
-    const url = new URL(baseUrl);
-    if (pageToken) url.searchParams.set('page_token', pageToken);
+  async function fetchWindow([from, to]) {
+    const baseUrl = new URL(`https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars`);
+    baseUrl.searchParams.set('timeframe', settings.timeframe);
+    baseUrl.searchParams.set('start', from.toISOString());
+    baseUrl.searchParams.set('end', to.toISOString());
+    baseUrl.searchParams.set('limit', '10000');
+    baseUrl.searchParams.set('sort', 'asc');
+    baseUrl.searchParams.set('feed', FEED);
+    // « split » : comme TradingView par défaut.
+    baseUrl.searchParams.set('adjustment', 'split');
 
-    const data = await alpacaGet(url);
+    const out = [];
+    let pageToken = null;
+    let n = 0;
 
-    if (!Array.isArray(data.bars)) {
-      const error = new Error('Réponse Alpaca invalide.');
-      error.status = 502;
-      throw error;
-    }
+    do {
+      const url = new URL(baseUrl);
+      if (pageToken) url.searchParams.set('page_token', pageToken);
+      const data = await alpacaGet(url);
 
-    allBars.push(...data.bars);
-    pageToken = data.next_page_token || null;
-    pages += 1;
+      if (!Array.isArray(data.bars)) {
+        const error = new Error('Réponse Alpaca invalide.');
+        error.status = 502;
+        throw error;
+      }
 
-    if (pages >= 10 && pageToken) {
-      const error = new Error('Limite de pages atteinte.');
-      error.status = 502;
-      throw error;
-    }
-  } while (pageToken);
+      out.push(...data.bars);
+      pageToken = data.next_page_token || null;
+      n += 1;
+      pages += 1;
+
+      if (n >= 60 && pageToken) {
+        const error = new Error('Historique trop fragmenté chez le fournisseur : réessaie dans un instant.');
+        error.status = 502;
+        throw error;
+      }
+    } while (pageToken);
+
+    return out;
+  }
+
+  const parts = new Array(windows.length);
+  let nextWindow = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, windows.length) }, async () => {
+      while (nextWindow < windows.length) {
+        const i = nextWindow++;
+        parts[i] = await fetchWindow(windows[i]);
+      }
+    }),
+  );
+
+  const seenTimes = new Set();
+  const allBars = parts.flat().filter((item) => {
+    if (seenTimes.has(item.t)) return false;
+    seenTimes.add(item.t);
+    return true;
+  });
+  allBars.sort((a, b) => (a.t < b.t ? -1 : 1));
 
   const candles = allBars.map((item) => ({
     time: INTRADAY.includes(interval)
@@ -808,7 +846,8 @@ async function loadHistory(symbol, interval) {
   const key = `${symbol}|${interval}`;
   const cached = historyCache.get(key);
 
-  if (cached && Date.now() - cached.at < HISTORY_TTL_MS) return cached.body;
+  const ttl = INTRADAY.includes(interval) && !['1min', '2min', '3min', '5min'].includes(interval) ? 45_000 : HISTORY_TTL_MS;
+  if (cached && Date.now() - cached.at < ttl) return cached.body;
   if (historyInflight.has(key)) return historyInflight.get(key);
 
   const promise = buildHistory(symbol, interval)
@@ -2134,6 +2173,7 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
 registerExtras(app, { symbolSet: SYMBOL_SET, accounts, dirty, auth });
 registerCalendar(app, { symbolSet: SYMBOL_SET });
 registerIndices(app);
+registerFinancials(app, { symbolSet: SYMBOL_SET });
 
 await initStorage();
 await loadAccounts();
@@ -2143,7 +2183,30 @@ const bot = startBot({
   symbolSet: SYMBOL_SET, getMarketStatus, currentFx, totalEquityOf,
 });
 
-app.get('/api/bot', (req, res) => sendJson(req, res, bot.publicView()));
+// Séparation côté serveur : le public ne reçoit que capital, positions et opérations clôturées.
+// Le détail interne (analyses, stratégies, paramètres, journal) n'est envoyé qu'au compte administrateur
+// (le compte de Warren lui-même, ou le pseudo défini dans ADMIN_PSEUDO) après vérification du PIN.
+function adminAccount(req) {
+  const pseudo = normalizePseudo(req.get('X-Pseudo'));
+  const account = pseudo ? accounts.get(pseudo) : null;
+  if (!account || !account.pin || pinLockMinutes(pseudo) > 0 || !checkPin(account, req.get('X-Pin'))) return null;
+  const adminName = normalizePseudo(process.env.ADMIN_PSEUDO || '');
+  return account.isBot || (adminName && pseudo === adminName) ? account : null;
+}
+
+app.get('/api/bot', (req, res) => sendJson(req, res, adminAccount(req) ? bot.adminView() : bot.publicView()));
+
+// Commandes réservées à l'administrateur (vérifiées côté serveur : PIN + compte admin).
+app.post('/api/bot/admin/pause', (req, res) => {
+  if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
+  bot.admin.setPaused(req.body?.paused === true);
+  res.json({ ok: true });
+});
+
+app.post('/api/bot/admin/backtest', (req, res) => {
+  if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
+  res.json({ ok: bot.admin.runBacktest() });
+});
 
 startUserBots(app, auth, {
   accounts, dirty, quoteCache, processAccount, newId, symbolSet: SYMBOL_SET,

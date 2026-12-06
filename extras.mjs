@@ -185,6 +185,57 @@ const FEEDS = {
 FEEDS.world = FEEDS.geo;
 FEEDS.markets = [...FEEDS.macro, ...FEEDS.micro];
 
+/* ----- entreprises, secteurs, pays détectés dans les titres ----- */
+
+const COMPANIES = [
+  ['AAPL', 'Apple', 'Technologie'], ['MSFT', 'Microsoft', 'Technologie'], ['NVDA', 'Nvidia', 'Technologie'], ['AMZN', 'Amazon', 'Consommation'],
+  ['GOOGL', 'Alphabet|Google', 'Communication'], ['META', 'Meta Platforms|Facebook|Instagram', 'Communication'], ['TSLA', 'Tesla', 'Consommation'],
+  ['AVGO', 'Broadcom', 'Technologie'], ['AMD', 'AMD|Advanced Micro Devices', 'Technologie'], ['NFLX', 'Netflix', 'Communication'], ['ORCL', 'Oracle', 'Technologie'],
+  ['CRM', 'Salesforce', 'Technologie'], ['ADBE', 'Adobe', 'Technologie'], ['PLTR', 'Palantir', 'Technologie'], ['UBER', 'Uber', 'Industrie'],
+  ['JPM', 'JPMorgan|JP Morgan', 'Finance'], ['BAC', 'Bank of America', 'Finance'], ['GS', 'Goldman Sachs', 'Finance'], ['MS', 'Morgan Stanley', 'Finance'],
+  ['V', 'Visa', 'Finance'], ['MA', 'Mastercard', 'Finance'], ['BLK', 'BlackRock', 'Finance'], ['XOM', 'Exxon', 'Énergie'], ['CVX', 'Chevron', 'Énergie'],
+  ['LLY', 'Eli Lilly|Lilly', 'Santé'], ['JNJ', 'Johnson & Johnson', 'Santé'], ['UNH', 'UnitedHealth', 'Santé'], ['ABBV', 'AbbVie', 'Santé'], ['PFE', 'Pfizer', 'Santé'],
+  ['MRK', 'Merck', 'Santé'], ['WMT', 'Walmart', 'Consommation'], ['COST', 'Costco', 'Consommation'], ['KO', 'Coca-Cola', 'Consommation'], ['PEP', 'PepsiCo', 'Consommation'],
+  ['PG', 'Procter & Gamble', 'Consommation'], ['MCD', 'McDonald', 'Consommation'], ['NKE', 'Nike', 'Consommation'], ['SBUX', 'Starbucks', 'Consommation'],
+  ['CAT', 'Caterpillar', 'Industrie'], ['BA', 'Boeing', 'Industrie'], ['GE', 'General Electric|GE Aerospace', 'Industrie'], ['RTX', 'RTX|Raytheon', 'Industrie'],
+  ['LMT', 'Lockheed', 'Industrie'], ['DIS', 'Disney', 'Communication'], ['INTC', 'Intel', 'Technologie'], ['QCOM', 'Qualcomm', 'Technologie'], ['IBM', 'IBM', 'Technologie'],
+  ['CSCO', 'Cisco', 'Technologie'], ['MC.PA', 'LVMH|Louis Vuitton', 'Consommation'], ['TTE.PA', 'TotalEnergies', 'Énergie'], ['AIR.PA', 'Airbus', 'Industrie'],
+  ['OR.PA', 'L.Oréal', 'Consommation'], ['BNP.PA', 'BNP Paribas', 'Finance'], ['SAN.PA', 'Sanofi', 'Santé'], ['RMS.PA', 'Hermès', 'Consommation'],
+].map(([symbol, names, sector]) => ({ symbol, sector, re: new RegExp(`\\b(${names})\\b`, 'i') }));
+
+const SECTOR_KW = [
+  ['Énergie', /\b(oil|crude|brent|opec|gas|energy|pétrole|gaz|énergie)\b/i],
+  ['Finance', /\b(bank|banks|banking|lender|insurer|insurance|banque|assurance)\b/i],
+  ['Technologie', /\b(chip|chips|semiconductor|software|cloud|ai|artificial intelligence|intelligence artificielle|puce)\b/i],
+  ['Santé', /\b(drug|pharma|biotech|fda|vaccine|medicine|santé|médicament)\b/i],
+  ['Industrie', /\b(aerospace|defense|defence|airline|aviation|manufacturing|industrial|défense)\b/i],
+  ['Immobilier', /\b(housing|real estate|mortgage|property|immobilier)\b/i],
+  ['Matières premières', /\b(gold|silver|copper|lithium|steel|wheat|or|cuivre)\b/i],
+];
+
+const COUNTRY_KW = [
+  ['US', /\b(u\.s\.|us|united states|wall street|fed|federal reserve|washington|white house|trump|biden|états-unis)\b/i],
+  ['EU', /\b(euro zone|eurozone|ecb|europe|european|brussels|zone euro|bce)\b/i],
+  ['FR', /\b(france|french|paris|macron|français|cac 40)\b/i],
+  ['DE', /\b(germany|german|berlin|dax|allemagne)\b/i],
+  ['GB', /\b(britain|british|uk|london|bank of england|royaume-uni)\b/i],
+  ['CN', /\b(china|chinese|beijing|yuan|chine)\b/i],
+  ['JP', /\b(japan|japanese|tokyo|boj|nikkei|yen|japon)\b/i],
+  ['RU', /\b(russia|russian|moscow|kremlin|putin|russie)\b/i],
+  ['UA', /\b(ukraine|ukrainian|kyiv|zelensky)\b/i],
+  ['IL', /\b(israel|israeli|gaza|hamas|tel aviv)\b/i],
+  ['IR', /\b(iran|iranian|tehran)\b/i],
+];
+
+function enrich(item) {
+  const text = `${item.title} ${item.summary ?? ''}`;
+  const symbols = item.symbols ?? COMPANIES.filter((c) => c.re.test(text)).map((c) => c.symbol).slice(0, 4);
+  const first = COMPANIES.find((c) => c.symbol === symbols[0]);
+  const sector = first?.sector ?? SECTOR_KW.find(([, re]) => re.test(text))?.[0] ?? null;
+  const countries = COUNTRY_KW.filter(([, re]) => re.test(text)).map(([code]) => code).slice(0, 3);
+  return { ...item, symbols, sector, countries };
+}
+
 /* ----- importance ----- */
 
 const SOURCE_TIER = { Reuters: 3, Bloomberg: 3, 'Associated Press': 2.5, 'Financial Times': 3, 'WSJ Économie': 2.5, 'WSJ Marchés': 2.5, CNBC: 2.2, 'CNBC Économie': 2.2, 'Les Échos': 2.2, 'BBC News': 2, 'BBC Business': 2, 'The Guardian': 1.6, 'Al Jazeera': 1.6, 'France 24': 1.6, 'Le Monde': 2, 'Le Monde Économie': 2, franceinfo: 1.4, MarketWatch: 1.2 };
@@ -360,8 +411,8 @@ async function loadScope(scope, symbol = '') {
     const raw = await loadNews(symbolFeeds(symbol), { hours: 48 });
     return raw
       .filter((item) => !FLUFF.test(item.title))
-      .map((item) => ({ ...item, category: 'micro', score: round1(SOURCE_TIER[item.source] ?? 1.5) }))
-      .slice(0, 25);
+      .map((item) => enrich({ ...item, category: 'micro', score: round1(SOURCE_TIER[item.source] ?? 1.5), symbols: [symbol] }))
+      .slice(0, 60);
   }
 
   const cats = scope === 'top' ? ['geo', 'macro', 'micro'] : scope === 'markets' ? ['macro', 'micro'] : [scope === 'world' ? 'geo' : scope];
@@ -377,13 +428,13 @@ async function loadScope(scope, symbol = '') {
 
   let min = MIN_SCORE;
   let kept = scored.filter((item) => item.score >= min);
-  while (kept.length < 8 && min > 3.5) {
+  while (kept.length < 25 && min > 3) {
     min -= 0.5;
     kept = scored.filter((item) => item.score >= min);
   }
 
   const out = scope === 'top' ? kept.sort((a, b) => b.score - a.score) : kept.sort((a, b) => b.time - a.time);
-  return out.slice(0, scope === 'top' ? 30 : 40).map((item) => ({ ...item, score: round1(item.score) }));
+  return out.slice(0, 400).map((item) => enrich({ ...item, score: round1(item.score) }));
 }
 
 const round1 = (v) => Math.round(v * 10) / 10;
@@ -462,8 +513,10 @@ const SCOPE_FRESH_MS = 40_000;
 async function refreshScope(key, scope, symbol) {
   if (scopeInflight.has(key)) return scopeInflight.get(key);
   const job = (async () => {
-    const items = await frenchItems(await loadScope(scope, symbol));
+    const items = await loadScope(scope, symbol);
     scopeCache.set(key, { at: Date.now(), items });
+    // Les 40 premiers titres sont traduits à l'avance : l'ouverture de l'onglet est immédiate.
+    void frenchItems(items.slice(0, 40)).catch(() => {});
     return items;
   })().finally(() => scopeInflight.delete(key));
   scopeInflight.set(key, job);
@@ -701,11 +754,43 @@ export function registerExtras(app, { symbolSet, accounts, dirty, auth } = {}) {
         if (!symbolSet?.has(symbol)) return res.status(400).json({ error: 'Instrument inconnu.' });
       }
 
-      if (req.query.lang === 'orig') {
-        return res.json({ scope, updatedAt: Date.now(), items: await loadScope(scope, symbol) });
-      }
-      const { items, updatedAt } = await getScope(scope, symbol);
-      res.json({ scope, updatedAt, items });
+      const { items: all, updatedAt } = await getScope(scope, symbol);
+
+      // Filtres (sur la liste complète, avant pagination)
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const fCompany = String(req.query.company || '').toUpperCase();
+      const fSector = String(req.query.sector || '');
+      const fCountry = String(req.query.country || '').toUpperCase();
+      const filtered = all.filter((item) => {
+        if (fCompany && !item.symbols?.includes(fCompany)) return false;
+        if (fSector && item.sector !== fSector) return false;
+        if (fCountry && !item.countries?.includes(fCountry)) return false;
+        if (q) {
+          const hay = `${item.title} ${trCache.get(item.title) ?? ''} ${item.source} ${(item.symbols ?? []).join(' ')} ${item.sector ?? ''}`.toLowerCase();
+          if (!q.split(/\s+/).every((word) => hay.includes(word))) return false;
+        }
+        return true;
+      });
+
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+      const limit = Math.min(120, Math.max(10, Number(req.query.limit) || 30));
+      const page = filtered.slice(offset, offset + limit);
+
+      const count = (pick) => {
+        const m = new Map();
+        for (const item of all) for (const v of [].concat(pick(item) ?? [])) m.set(v, (m.get(v) ?? 0) + 1);
+        return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([value, n]) => ({ value, n }));
+      };
+
+      res.json({
+        scope,
+        updatedAt,
+        total: filtered.length,
+        offset,
+        hasMore: offset + limit < filtered.length,
+        facets: { companies: count((i) => i.symbols), sectors: count((i) => i.sector), countries: count((i) => i.countries) },
+        items: req.query.lang === 'orig' ? page : await frenchItems(page),
+      });
     } catch (error) {
       res.status(502).json({ error: `Actualités indisponibles : ${error.message}` });
     }

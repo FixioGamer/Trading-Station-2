@@ -87,6 +87,8 @@ export function buildSeries(candles) {
   const high = candles.map((c) => c.high);
   const low = candles.map((c) => c.low);
   const vol = candles.map((c) => c.volume || 0);
+  const open = candles.map((c) => c.open);
+  const time = candles.map((c) => c.time);
 
   const sma20 = smaSeries(close, 20);
   const sma50 = smaSeries(close, 50);
@@ -182,7 +184,7 @@ export function buildSeries(candles) {
     vwap[i] = vv > 0 ? pv / vv : close[i];
   }
 
-  return { n, close, high, low, vol, sma20, sma50, sma200, macdHist, rsi, atr, adx, bbPct, bbWidth, stochK, volRatio, donHigh, donLow, roc20, roc60, vwap };
+  return { n, open, time, close, high, low, vol, sma20, sma50, sma200, macdHist, rsi, atr, adx, bbPct, bbWidth, stochK, volRatio, donHigh, donLow, roc20, roc60, vwap };
 }
 
 /* ---------------------------------------------------------
@@ -286,15 +288,24 @@ export const SWING_STRATEGIES = ['trend', 'meanrev', 'breakout', 'momentum'];
    --------------------------------------------------------- */
 
 /** Rejoue une stratégie. Retourne les trades { i, R } (R = multiple du risque initial). */
+/* Coût d'un aller-retour en points de base : spread + glissement (slippage) + frais. */
+export const DEFAULT_COST_BPS = { daily: 6, intraday: 9 };
+
+/**
+ * Simulation sans biais d'anticipation : le signal est calculé à la clôture de la bougie i,
+ * l'entrée se fait à l'OUVERTURE de la bougie suivante, les stops/objectifs sont testés ensuite.
+ * Frais, spread et glissement sont déduits (en multiples du risque R).
+ */
 export function simulate(S, name, minSig = 0.5, from = 210, opts = {}) {
   const sm = opts.stopMul ?? 1;
   const tm = opts.targetMul ?? 1;
   const hm = opts.holdMul ?? 1;
+  const costBps = opts.costBps ?? DEFAULT_COST_BPS.daily;
   const fn = STRATEGIES[name];
   const trades = [];
   let i = from;
 
-  while (i < S.n - 2) {
+  while (i < S.n - 3) {
     const s = opts.sigs ? opts.sigs[i] : fn(S, i);
     if (!s || Math.abs(s.sig) < minSig || !(S.atr[i] > 0)) {
       i += 1;
@@ -302,29 +313,89 @@ export function simulate(S, name, minSig = 0.5, from = 210, opts = {}) {
     }
 
     const dir = Math.sign(s.sig);
-    const entry = S.close[i];
+    const entry = Number.isFinite(S.open?.[i + 1]) ? S.open[i + 1] : S.close[i];
     const risk = s.stopATR * sm * S.atr[i];
     const stop = entry - dir * risk;
     const target = entry + dir * s.targetATR * tm * S.atr[i];
+    const maxJ = Math.min(S.n - 1, i + 1 + Math.round(s.hold * hm));
     let R = null;
     let j = i + 1;
 
-    for (; j <= Math.min(S.n - 1, i + Math.round(s.hold * hm)); j++) {
+    for (; j <= maxJ; j++) {
       const hitStop = dir > 0 ? S.low[j] <= stop : S.high[j] >= stop;
       const hitTarget = dir > 0 ? S.high[j] >= target : S.low[j] <= target;
-      if (hitStop) { R = -1; break; }
+      if (hitStop) { R = -1; break; } // hypothèse prudente : si les deux sont touchés, le stop passe d'abord
       if (hitTarget) { R = (s.targetATR * tm) / (s.stopATR * sm); break; }
     }
     if (R === null) {
-      const exit = S.close[Math.min(S.n - 1, i + Math.round(s.hold * hm))];
-      R = ((exit - entry) * dir) / risk;
+      j = maxJ;
+      R = ((S.close[maxJ] - entry) * dir) / risk;
     }
 
-    trades.push({ i, R: R - 0.05 }); // 0,05 R de frais et glissement
+    const costR = ((costBps / 10_000) * entry) / risk;
+    trades.push({ i, p: i / S.n, dir, bars: j - i, R: R - costR, costR });
     i = j + 1;
   }
 
   return trades;
+}
+
+const toMs = (t) => (typeof t === 'number' ? (t > 1e11 ? t : t * 1000) : Date.parse(`${t}T00:00:00Z`));
+
+/**
+ * Indicateurs de performance d'une liste de trades (ordre chronologique approximatif).
+ * Capital de référence 100 000 ; chaque trade risque riskPct du capital courant.
+ */
+export function metricsOf(trades, S, riskPct = 0.01, capital = 100_000) {
+  const n = trades.length;
+  if (!n) return null;
+  const sorted = [...trades].sort((a, b) => a.p - b.p);
+  let eq = capital;
+  let peak = capital;
+  let maxDD = 0;
+  const rets = [];
+  let gain = 0;
+  let loss = 0;
+  let wins = 0;
+  let bars = 0;
+  let costs = 0;
+
+  for (const t of sorted) {
+    const r = riskPct * t.R;
+    eq *= 1 + r;
+    rets.push(r);
+    peak = Math.max(peak, eq);
+    maxDD = Math.max(maxDD, 1 - eq / peak);
+    if (t.R > 0) { gain += t.R; wins += 1; } else loss += -t.R;
+    bars += t.bars;
+    costs += t.costR;
+  }
+
+  const mean = rets.reduce((a, b) => a + b, 0) / n;
+  const sd = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, n - 1));
+  const down = Math.sqrt(rets.reduce((a, b) => a + Math.min(0, b) ** 2, 0) / n);
+
+  const first = S?.time?.[Math.floor(sorted[0].p * S.n)];
+  const last = S?.time?.[S.n - 1];
+  const years = first !== undefined && last !== undefined ? Math.max(0.25, (toMs(last) - toMs(first)) / (365.25 * 86400_000)) : 1;
+  const perYear = n / years;
+
+  return {
+    trades: n,
+    totalReturn: round((eq / capital - 1) * 100, 1),
+    annualized: round((Math.pow(eq / capital, 1 / years) - 1) * 100, 1),
+    win: round((wins / n) * 100, 1),
+    avgWinR: wins ? round(gain / wins, 2) : 0,
+    avgLossR: n - wins ? round(-loss / (n - wins), 2) : 0,
+    profitFactor: loss > 0 ? round(gain / loss, 2) : null,
+    sharpe: sd > 0 ? round((mean / sd) * Math.sqrt(perYear), 2) : null,
+    sortino: down > 0 ? round((mean / down) * Math.sqrt(perYear), 2) : null,
+    maxDD: round(maxDD * 100, 1),
+    volatility: round(sd * Math.sqrt(perYear) * 100, 1),
+    exposure: S ? round(Math.min(100, (bars / S.n) * 100), 1) : null,
+    costsR: round(costs, 1),
+    avgR: round(sorted.reduce((a, t) => a + t.R, 0) / n, 3),
+  };
 }
 
 /** Précalcule les signaux d'une stratégie sur toute la série (réutilisés par toutes les variantes de paramètres). */

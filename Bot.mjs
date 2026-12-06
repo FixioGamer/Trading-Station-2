@@ -34,10 +34,10 @@
 
 import crypto from 'node:crypto';
 import {
-  STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, statsOf, monteCarlo, regimeOf, sectorOf,
+  STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, metricsOf, DEFAULT_COST_BPS, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './Engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
+} from './engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 
 const UNIVERSE = [
@@ -57,6 +57,7 @@ const STRAT_LABEL = {
 };
 const ALL_STRATS = ['trend', 'meanrev', 'breakout', 'momentum', 'scalp', 'event'];
 
+const STATUS_MULT = { 'validée': 1.1, validation: 1, simulation: 0.85, 'développement': 0.7, suspendue: 0, 'abandonnée': 0 };
 const CYCLE_MS = 30_000;
 const BACKTEST_EVERY_MS = 12 * 3600_000;
 const MAX_POSITIONS = 10;
@@ -171,6 +172,9 @@ export function startBot(ctx) {
       w: s === 'scalp' || s === 'event' ? 0.6 : 0.8,
       minSig: 0.5,
       bt: null,
+      status: s === 'event' ? 'simulation' : 'développement',
+      validationRuns: 0,
+      failRuns: 0,
       live: { n: 0, wins: 0, sumR: 0, ewma: 0 },
       ...(brain.strat[s] ?? {}),
     };
@@ -221,30 +225,67 @@ export function startBot(ctx) {
 
   /* ================== 1. SIMULATION SUR L'HISTORIQUE ================== */
 
+  /* Journal technique (visible de l'administrateur) */
+  const tech = (level, text) => {
+    brain.tech = Array.isArray(brain.tech) ? brain.tech : [];
+    brain.tech.unshift({ t: Date.now(), level, text });
+    if (brain.tech.length > 300) brain.tech.length = 300;
+    dirty.add(pseudo);
+  };
+
+  const lcb = (rs) => {
+    // borne basse de confiance de l'espérance : moyenne - 1 écart-type de la moyenne (pénalise les petits échantillons)
+    const n = rs.length;
+    if (n < 2) return -9;
+    const m = rs.reduce((x, y) => x + y, 0) / n;
+    const sd = Math.sqrt(rs.reduce((x, y) => x + (y - m) ** 2, 0) / (n - 1));
+    return m - sd / Math.sqrt(n);
+  };
+  const avg = (rs) => (rs.length ? rs.reduce((x, y) => x + y, 0) / rs.length : 0);
+
+  const statusOf = (st) => {
+    if (st.failRuns >= 5) return 'abandonnée';
+    if (st.live.n >= 8 && st.live.ewma < -0.3) return 'suspendue';
+    if (!st.bt) return 'développement';
+    if (st.validationRuns >= 3) return 'validée';
+    if (st.validationRuns >= 1) return 'validation';
+    return 'simulation';
+  };
+
   async function runBacktest() {
     if (status.backtesting) return;
     status.backtesting = true;
+    const t0 = Date.now();
+    tech('info', 'Entraînement : début (validation walk-forward, frais et glissement inclus).');
 
     try {
+      // Grille de paramètres : seuil de signal × largeur du stop × distance de l'objectif.
       const THRESH = [0.35, 0.45, 0.55, 0.65];
       const SM = [0.7, 1, 1.4];
       const TM = [0.7, 1, 1.5, 2];
-      const pool = {}; // strat -> clé "seuil|stop|cible" -> { all: [R], oos: [R] }
+      const TRAIN_END = 0.6; // premiers 60 % de l'historique : sélection des paramètres
+      // Les 40 % restants, jamais vus pendant la sélection : deux plis de validation (A puis B).
+      const pool = {}; // strat -> clé -> { th, sm, tm, tr: [R], a: [R], b: [R], all: [trades], S }
       const edge = {};
+      const sample = {}; // strat -> série de référence pour les dates
       let samples = 0;
       let sims = 0;
+      let fetched = 0;
 
-      const lab = async (strat, S, split, perSymbol) => {
+      const lab = async (strat, S, perSymbol, costBps) => {
         const sigs = precompute(S, strat);
+        sample[strat] ??= S;
         for (const th of THRESH) {
           for (const sm of SM) {
             for (const tm of TM) {
-              const trades = simulate(S, strat, th, 210, { sigs, stopMul: sm, targetMul: tm });
+              const trades = simulate(S, strat, th, 210, { sigs, stopMul: sm, targetMul: tm, costBps });
               sims += trades.length;
-              const bucket = ((pool[strat] ??= {})[`${th}|${sm}|${tm}`] ??= { th, sm, tm, all: [], oos: [] });
+              const bucket = ((pool[strat] ??= {})[`${th}|${sm}|${tm}`] ??= { th, sm, tm, tr: [], a: [], b: [], all: [] });
               for (const t of trades) {
-                bucket.all.push(t.R);
-                if (t.i >= split) bucket.oos.push(t.R);
+                if (t.p < TRAIN_END) bucket.tr.push(t.R);
+                else if (t.p < 0.8) bucket.a.push(t.R);
+                else bucket.b.push(t.R);
+                if (t.p >= TRAIN_END) bucket.all.push(t);
                 if (perSymbol && th === 0.45 && sm === 1 && tm === 1.5) perSymbol.push(t.R);
               }
             }
@@ -256,22 +297,23 @@ export function startBot(ctx) {
         let S;
         try {
           S = (await data.series(symbol, '1day', 1500)).S;
-        } catch {
+          fetched += 1;
+        } catch (error) {
+          tech('warn', `Données indisponibles pour ${symbol} : ${error.message}`);
           continue;
         }
         if (S.n < 320) continue;
         samples += S.n;
-        const split = Math.floor(S.n * 0.7);
         const mine = [];
-        for (const strat of SWING_STRATEGIES) await lab(strat, S, split, mine);
-        edge[symbol] = { n: mine.length, avgR: mine.length ? round(mine.reduce((a, r) => a + r, 0) / mine.length, 3) : 0 };
+        for (const strat of SWING_STRATEGIES) await lab(strat, S, mine, DEFAULT_COST_BPS.daily);
+        edge[symbol] = { n: mine.length, avgR: mine.length ? round(avg(mine), 3) : 0 };
 
         if (scalpList.includes(symbol)) {
           try {
             const S5 = (await data.series(symbol, '5min', 4000)).S;
             if (S5.n > 600) {
               samples += S5.n;
-              await lab('scalp', S5, Math.floor(S5.n * 0.7), null);
+              await lab('scalp', S5, null, DEFAULT_COST_BPS.intraday);
             }
           } catch {
             // pas d'historique intraday pour ce titre
@@ -283,33 +325,89 @@ export function startBot(ctx) {
       if (samples < 4000) throw new Error('historique insuffisant');
 
       const allR = [];
+      const changes = [];
 
       for (const strat of [...SWING_STRATEGIES, 'scalp']) {
-        let best = null;
-        for (const b of Object.values(pool[strat] ?? {})) {
-          if (b.oos.length < 30 || b.all.length < 80) continue;
-          const mo = b.oos.reduce((a, r) => a + r, 0) / b.oos.length;
-          const ma = b.all.reduce((a, r) => a + r, 0) / b.all.length;
-          const score = Math.min(mo, ma * 1.5); // doit tenir dans le passé ET hors échantillon
-          if (!best || score > best.score) best = { ...b, mo, score };
-        }
-        if (!best) continue;
-
-        const all = statsOf(best.all.map((R) => ({ R })));
-        const target = clamp(0.4 + 1.8 * best.mo, 0.1, 2);
         const st = brain.strat[strat];
+        const combos = Object.entries(pool[strat] ?? {}).filter(([, c]) => c.tr.length >= 40 && c.a.length + c.b.length >= 20);
+        if (!combos.length) {
+          st.status = statusOf(st);
+          continue;
+        }
+
+        // Challenger : meilleur réglage SUR L'ENTRAÎNEMENT uniquement (borne basse de confiance).
+        let challenger = null;
+        for (const [k, c] of combos) {
+          const sc = lcb(c.tr);
+          if (!challenger || sc > challenger.sc) challenger = { k, c, sc };
+        }
+        // Champion : réglage actuellement en service, évalué sur les MÊMES données de validation.
+        const champKey = `${st.minSig}|${st.stopMul ?? 1}|${st.targetMul ?? 1}`;
+        const champion = pool[strat]?.[champKey];
+
+        const testScore = (c) => avg([...c.a, ...c.b]);
+        const chTest = testScore(challenger.c);
+        const cpTest = champion && champion.a.length + champion.b.length >= 20 ? testScore(champion) : null;
+
+        // Promotion : seulement si le challenger fait mieux que le champion sur données inédites.
+        const promote = cpTest === null || chTest > cpTest + 0.01;
+        const use = promote ? challenger.c : champion;
+        const useKey = promote ? challenger.k : champKey;
+
+        if (promote && cpTest !== null && (use.th !== st.minSig || use.sm !== (st.stopMul ?? 1) || use.tm !== (st.targetMul ?? 1))) {
+          changes.push(`${STRAT_LABEL[strat]} : seuil ${st.minSig}→${use.th}, stop ×${st.stopMul ?? 1}→${use.sm}, objectif ×${st.targetMul ?? 1}→${use.tm} (validation ${round(cpTest, 3)} R → ${round(chTest, 3)} R)`);
+        }
+
+        st.minSig = use.th;
+        st.stopMul = use.sm;
+        st.targetMul = use.tm;
+
+        const A = avg(use.a);
+        const B = avg(use.b);
+        const test = [...use.a, ...use.b];
+        const robust = use.a.length >= 15 && use.b.length >= 15 && A > 0 && B > 0 && avg(test) > 0.03;
+        st.validationRuns = robust ? (st.validationRuns ?? 0) + 1 : 0;
+        st.failRuns = robust ? 0 : (st.failRuns ?? 0) + 1;
+
+        const metrics = metricsOf(use.all, sample[strat]);
+        st.metrics = metrics;
+        st.bt = {
+          n: use.tr.length + test.length,
+          win: round(test.filter((r) => r > 0).length / Math.max(1, test.length), 2),
+          avgR: round(avg(use.tr), 3),
+          oos: round(avg(test), 3),
+          oosN: test.length,
+          foldA: round(A, 3),
+          foldB: round(B, 3),
+          train: round(avg(use.tr), 3),
+        };
+
+        const target = clamp(0.4 + 1.8 * st.bt.oos, 0.1, 2);
         const L = st.live;
         const wLive = L.n >= 6 ? clamp(0.4 + 1.8 * L.ewma, 0.1, 2) : null;
-
-        st.minSig = best.th;
-        st.stopMul = best.sm;
-        st.targetMul = best.tm;
-        st.bt = { n: all.n, win: round(all.win, 2), avgR: round(all.avgR, 3), oos: round(best.mo, 3), oosN: best.oos.length };
         st.w = round(wLive === null ? target : 0.4 * target + 0.6 * wLive, 2);
-        if (st.w > 0.2) allR.push(...best.all);
+        st.status = statusOf(st);
+        if (st.status === 'validée' || st.status === 'validation') allR.push(...test);
+        void useKey;
       }
 
-      // Monte-Carlo : plusieurs centaines de milliers de trajectoires de 60 trades.
+      // Versionnement : une nouvelle version n'existe que si au moins un réglage a été promu.
+      brain.versions = Array.isArray(brain.versions) ? brain.versions : [];
+      const snapshot = () => Object.fromEntries(ALL_STRATS.map((x) => [x, { minSig: brain.strat[x].minSig, stopMul: brain.strat[x].stopMul ?? 1, targetMul: brain.strat[x].targetMul ?? 1, oos: brain.strat[x].bt?.oos ?? null, status: brain.strat[x].status ?? 'développement' }]));
+      const globalOos = (() => {
+        const xs = ALL_STRATS.map((x) => brain.strat[x].bt?.oos).filter((v) => typeof v === 'number');
+        return xs.length ? round(avg(xs), 3) : null;
+      })();
+      if (!brain.versions.length || changes.length) {
+        brain.ver = (brain.ver ?? 0) + 1;
+        brain.versions.unshift({ v: `V${brain.ver}`, at: Date.now(), oos: globalOos, changes: brain.versions.length ? changes : ['Version initiale : réglages issus du premier entraînement.'], params: snapshot() });
+        brain.versions = brain.versions.slice(0, 30);
+        tech('info', `Nouvelle version V${brain.ver} promue (${changes.length || 1} changement(s)) : ${changes.slice(0, 2).join(' | ')}`);
+      } else {
+        tech('info', `Aucune promotion : le challenger n'a pas dépassé la version V${brain.ver} sur les données de validation.`);
+      }
+
+      // Monte-Carlo : plusieurs centaines de milliers de trajectoires de 60 trades sur les trades de VALIDATION.
       let mc = null;
       const runs = [];
       for (let k = 0; k < 4 && allR.length >= 20; k++) {
@@ -318,8 +416,8 @@ export function startBot(ctx) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       if (runs.length) {
-        const avg = (key) => round(runs.reduce((a, r) => a + r[key], 0) / runs.length, 3);
-        mc = { p5: avg('p5'), p50: avg('p50'), p95: avg('p95'), probDD12: avg('probDD12'), probDD25: avg('probDD25'), paths: runs.length * 250_000 };
+        const m = (key) => round(runs.reduce((x, r) => x + r[key], 0) / runs.length, 3);
+        mc = { p5: m('p5'), p50: m('p50'), p95: m('p95'), probDD12: m('probDD12'), probDD25: m('probDD25'), paths: runs.length * 250_000 };
       }
 
       brain.edge = edge;
@@ -328,20 +426,22 @@ export function startBot(ctx) {
       brain.simCount = (brain.simCount ?? 0) + sims;
       brain.lastBacktest = Date.now();
       brain.generation += 1;
-      brain.backtest = { samples, symbols: Object.keys(edge).length, sims };
+      brain.backtest = { samples, symbols: Object.keys(edge).length, sims, seconds: Math.round((Date.now() - t0) / 1000), fetched };
 
-      const ranked = [...SWING_STRATEGIES, 'scalp'].filter((s) => brain.strat[s].bt).sort((a, b) => brain.strat[b].bt.oos - brain.strat[a].bt.oos);
+      const ranked = [...SWING_STRATEGIES, 'scalp'].filter((x) => brain.strat[x].bt).sort((x, y) => brain.strat[y].bt.oos - brain.strat[x].bt.oos);
       const best = ranked[0];
       if (best) {
         const st = brain.strat[best];
         lesson(
-          `Entraînement n°${brain.trained} : ${sims.toLocaleString('fr-FR')} simulations (${samples.toLocaleString('fr-FR')} bougies, ${brain.backtest.symbols} valeurs, ${THRESH.length * SM.length * TM.length} réglages par stratégie). ` +
-            `Meilleure : « ${STRAT_LABEL[best]} » ${st.bt.oos >= 0 ? '+' : ''}${st.bt.oos} R/trade hors échantillon (seuil ${st.minSig}, stop ×${st.stopMul}, objectif ×${st.targetMul}). ` +
+          `Entraînement n°${brain.trained} : ${sims.toLocaleString('fr-FR')} simulations (${samples.toLocaleString('fr-FR')} bougies, ${brain.backtest.symbols} valeurs), frais et glissement inclus. ` +
+            `Meilleure sur données inédites : « ${STRAT_LABEL[best]} » ${st.bt.oos >= 0 ? '+' : ''}${st.bt.oos} R/trade (plis ${st.bt.foldA} / ${st.bt.foldB}), statut ${st.status}. ` +
             (mc ? `Monte-Carlo ${mc.paths.toLocaleString('fr-FR')} trajectoires : repli > 12 % = ${Math.round(mc.probDD12 * 100)} %.` : ''),
         );
       }
+      tech('info', `Entraînement terminé en ${brain.backtest.seconds} s : ${sims.toLocaleString('fr-FR')} simulations, ${fetched} séries, ${ALL_STRATS.filter((x) => brain.strat[x].status === 'validée').length} stratégie(s) validée(s).`);
       log('—', 'Apprentissage', `${sims.toLocaleString('fr-FR')} simulations terminées (total ${brain.simCount.toLocaleString('fr-FR')}) : réglages et poids mis à jour.`);
     } catch (error) {
+      tech('error', `Entraînement interrompu : ${error.message}`);
       console.warn('Warren, simulation :', error.message);
     } finally {
       status.backtesting = false;
@@ -478,7 +578,9 @@ export function startBot(ctx) {
 
     for (const c of cands) {
       const dir = Math.sign(c.sig);
-      let adj = Math.abs(c.sig) * clamp(brain.strat[c.strat].w, 0.1, 2) * (dir > 0 ? ctxm.regime.longBias : ctxm.regime.shortBias);
+      const mult = STATUS_MULT[brain.strat[c.strat].status ?? 'simulation'] ?? 0.85;
+      if (!mult) continue; // stratégie suspendue ou abandonnée : aucune entrée
+      let adj = Math.abs(c.sig) * mult * clamp(brain.strat[c.strat].w, 0.1, 2) * (dir > 0 ? ctxm.regime.longBias : ctxm.regime.shortBias);
 
       // Actualités : un titre contraire pénalise, un titre favorable renforce.
       if (c.strat !== 'event') {
@@ -522,6 +624,14 @@ export function startBot(ctx) {
       const now = Date.now();
       status.lastRun = now;
       learnFromClosedTrades(now);
+
+      // Courbe de capital (un point par heure) : source des rendements journaliers, hebdo, mensuels, annuels.
+      brain.equityLog = Array.isArray(brain.equityLog) ? brain.equityLog : [];
+      if (!brain.equityLog.length || now - brain.equityLog[brain.equityLog.length - 1].t > 3600_000) {
+        brain.equityLog.push({ t: now, e: round(totalEquityOf(account.portfolio, currentFx()), 2) });
+        if (brain.equityLog.length > 9000) brain.equityLog.splice(0, brain.equityLog.length - 9000);
+        dirty.add(pseudo);
+      }
       if (now - brain.lastBacktest > BACKTEST_EVERY_MS) void runBacktest();
 
       const market = getMarketStatus(now);
@@ -606,6 +716,10 @@ export function startBot(ctx) {
       }
 
       /* --- recherche d'entrées --- */
+      if (brain.adminPaused) {
+        status.note = 'Suspendu par l’administrateur : seules les positions ouvertes sont gérées.';
+        return;
+      }
       if (macro.imminent || status.halted) return;
       if (mins < 575 || mins > 945) return; // pas dans les 5 premières minutes ni les 15 dernières
 
@@ -696,10 +810,115 @@ export function startBot(ctx) {
   setTimeout(() => void cycle(), 20_000).unref();
   setTimeout(() => void runBacktest(), 45_000).unref();
 
+  const initialCapital = 100_000;
+
+  function periodReturns(equity) {
+    const l = brain.equityLog ?? [];
+    const at = (ms) => {
+      const target = Date.now() - ms;
+      let hit = null;
+      for (const p of l) { if (p.t <= target) hit = p; else break; }
+      return hit ?? l[0] ?? null;
+    };
+    const r = (ms) => {
+      const p = at(ms);
+      return p && p.e > 0 ? round((equity / p.e - 1) * 100, 2) : null;
+    };
+    return { day: r(86400_000), week: r(7 * 86400_000), month: r(30 * 86400_000), year: r(365 * 86400_000), total: round((equity / initialCapital - 1) * 100, 2) };
+  }
+
+  function capitalStats() {
+    const fx = currentFx();
+    const equity = totalEquityOf(account.portfolio, fx);
+    const positionsValue = account.portfolio.positions.reduce((a, p) => a + Math.abs(p.quantity) * (p.lastPriceUSD ?? p.averagePriceUSD) * fx, 0);
+    const unrealized = account.portfolio.positions.reduce((a, p) => a + (p.lastPriceUSD - p.averagePriceUSD) * p.quantity * fx, 0);
+    const realized = account.portfolio.trades.reduce((a, t) => a + (t.pnlEUR ?? 0), 0);
+    const wins = account.portfolio.trades.filter((t) => (t.pnlEUR ?? 0) > 0);
+    const losses = account.portfolio.trades.filter((t) => (t.pnlEUR ?? 0) < 0);
+    return {
+      initial: initialCapital,
+      equity: round(equity, 2),
+      cash: round(account.portfolio.cashEUR, 2),
+      positionsValue: round(positionsValue, 2),
+      exposurePct: equity > 0 ? round((positionsValue / equity) * 100, 1) : 0,
+      unrealized: round(unrealized, 2),
+      realized: round(realized, 2),
+      gains: round(wins.reduce((a, t) => a + t.pnlEUR, 0), 2),
+      losses: round(losses.reduce((a, t) => a + t.pnlEUR, 0), 2),
+      returns: periodReturns(equity),
+      drawdown: brain.peak ? round((1 - equity / brain.peak) * 100, 1) : 0,
+      maxDrawdown: round(maxDrawdownOf(brain.equityLog ?? []) * 100, 1),
+    };
+  }
+
+  function maxDrawdownOf(l) {
+    let peak = 0;
+    let worst = 0;
+    for (const p of l) {
+      peak = Math.max(peak, p.e);
+      if (peak > 0) worst = Math.max(worst, 1 - p.e / peak);
+    }
+    return worst;
+  }
+
   return {
     pseudo,
     data,
+    /** Vue PUBLIQUE : capital, positions ouvertes, opérations clôturées, performances. Rien d'interne. */
     publicView() {
+      const fx = currentFx();
+      const equity = totalEquityOf(account.portfolio, fx);
+      const initial = 100_000;
+      const closed = account.portfolio.trades.slice(0, 60).map((t) => ({
+        symbol: t.symbol,
+        direction: t.direction ?? 'LONG',
+        entryUSD: t.entryUSD,
+        exitUSD: t.exitUSD,
+        pnlEUR: t.pnlEUR ?? null,
+        closedAt: t.closedAt ?? null,
+      }));
+      const wins = account.portfolio.trades.filter((t) => (t.pnlEUR ?? 0) > 0).length;
+      const n = account.portfolio.trades.length;
+
+      return {
+        pseudo: rawPseudo,
+        public: true,
+        initialCapital: initial,
+        equity,
+        cash: account.portfolio.cashEUR,
+        returnPct: round((equity / initial - 1) * 100, 2),
+        drawdown: brain.peak ? round((1 - equity / brain.peak) * 100, 1) : 0,
+        positions: account.portfolio.positions.map((p) => ({
+          symbol: p.symbol,
+          quantity: p.quantity,
+          averagePriceUSD: p.averagePriceUSD,
+          lastPriceUSD: p.lastPriceUSD,
+          leverage: p.leverage ?? 1,
+        })),
+        trades: n,
+        closed,
+        winRate: n ? round((wins / n) * 100, 0) : null,
+        stats: capitalStats(),
+        lastRun: status.lastRun,
+        note: '',
+        log: [],
+        universe: universe,
+      };
+    },
+
+    admin: {
+      setPaused(v) {
+        brain.adminPaused = Boolean(v);
+        tech('info', brain.adminPaused ? 'Warren suspendu par l’administrateur.' : 'Warren repris par l’administrateur.');
+      },
+      runBacktest() {
+        if (status.backtesting) return false;
+        void runBacktest();
+        return true;
+      },
+    },
+
+    adminView() {
       const fx = currentFx();
       const equity = totalEquityOf(account.portfolio, fx);
       const { trades, wins, sumR, sumPnl, recent } = brain.stats;
@@ -724,6 +943,16 @@ export function startBot(ctx) {
         universe,
         regime: status.regime,
         watch: status.watch,
+        admin: {
+          stats: capitalStats(),
+          version: `V${brain.ver ?? 1}`,
+          versions: brain.versions ?? [],
+          tech: (brain.tech ?? []).slice(0, 120),
+          paused: Boolean(brain.adminPaused),
+          running: status.backtesting,
+          costs: DEFAULT_COST_BPS,
+          errors: (brain.tech ?? []).filter((x) => x.level === 'error').length,
+        },
         brain: {
           generation: brain.generation,
           trained: brain.trained,

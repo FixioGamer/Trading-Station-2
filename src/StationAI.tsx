@@ -21,7 +21,7 @@ import {
 
 import NewsModal from './NewsModal';
 import CalendarModal from './CalendarModal';
-import { AccountPanel, RestoreBanner, useBackup } from './AccountPanel';
+import { RestoreBanner, useBackup } from './AccountPanel';
 import { useIndices, formatLevel } from './useIndices';
 
 const SESSION_KEY = 'trading-station-session';
@@ -492,6 +492,134 @@ function KV({ k, v, tone }: { k: string; v: string | null | undefined; tone?: st
   );
 }
 
+type FinTable = { kind: string; periods: string[]; rows: { key: string; label: string; values: (number | null)[] }[] };
+type FinSet = { income: FinTable; balance: FinTable; cashflow: FinTable };
+type Financials = {
+  available: boolean;
+  message: string;
+  sources: { annual: string | null; quarterly: string | null; ratios: string | null };
+  annual: FinSet | null;
+  quarterly: FinSet | null;
+  ratios: Record<string, number | null> | null;
+};
+
+const finFmt = (v: number | null, key: string): string => {
+  if (v === null || v === undefined) return '—';
+  if (key === 'eps') return v.toFixed(2);
+  const a = Math.abs(v);
+  const sign = v < 0 ? '-' : '';
+  if (a >= 1e12) return `${sign}${(a / 1e12).toFixed(2)} Bn`;
+  if (a >= 1e9) return `${sign}${(a / 1e9).toFixed(2)} Md`;
+  if (a >= 1e6) return `${sign}${(a / 1e6).toFixed(1)} M`;
+  return `${sign}${a.toLocaleString('fr-FR')}`;
+};
+
+function FinancialsCard({ symbol }: { symbol: string }) {
+  const [data, setData] = useState<Financials | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [kind, setKind] = useState<'income' | 'balance' | 'cashflow'>('income');
+  const [freq, setFreq] = useState<'annual' | 'quarterly'>('annual');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setData(null);
+    fetch(`/api/financials?symbol=${encodeURIComponent(symbol)}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((j) => setData(j as Financials))
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [symbol]);
+
+  const set = data ? (freq === 'annual' ? data.annual : data.quarterly) : null;
+  const t = set?.[kind];
+  const r = data?.ratios;
+  const R = (k: string, d = 1, suffix = '') => (r && r[k] !== null && r[k] !== undefined ? `${Number(r[k]).toFixed(d)}${suffix}` : null);
+
+  return (
+    <div className="ai-card">
+      <h4 className="ai-sub">Finances complètes</h4>
+      {loading && <p className="muted">Chargement des états financiers…</p>}
+      {!loading && data && !data.available && <p className="muted">{data.message || 'Données financières indisponibles.'}</p>}
+
+      {r && (
+        <div className="ai-grid">
+          <KV k="PER" v={R('pe')} />
+          <KV k="PEG" v={R('peg', 2)} />
+          <KV k="Cours / ventes" v={R('ps', 2)} />
+          <KV k="Cours / valeur comptable" v={R('pb', 2)} />
+          <KV k="VE / EBITDA" v={R('evEbitda')} />
+          <KV k="Rendement dividende" v={R('dividendYield', 2, ' %')} />
+          <KV k="Marge brute" v={R('grossMargin', 1, ' %')} />
+          <KV k="Marge d’exploitation" v={R('operatingMargin', 1, ' %')} />
+          <KV k="Marge nette" v={R('netMargin', 1, ' %')} />
+          <KV k="ROE" v={R('roe', 1, ' %')} />
+          <KV k="ROA" v={R('roa', 1, ' %')} />
+          <KV k="Ratio de liquidité" v={R('currentRatio', 2)} />
+          <KV k="Dette / fonds propres" v={R('debtToEquity', 2)} />
+          <KV k="Capitalisation" v={r.marketCap ? finFmt(r.marketCap, 'x') + ' $' : null} />
+        </div>
+      )}
+
+      {data && (data.annual || data.quarterly) && (
+        <>
+          <div className="fin-controls">
+            <div className="segmented">
+              {(['income', 'balance', 'cashflow'] as const).map((k) => (
+                <button type="button" key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>
+                  {k === 'income' ? 'Résultats' : k === 'balance' ? 'Bilan' : 'Trésorerie'}
+                </button>
+              ))}
+            </div>
+            <div className="segmented">
+              <button type="button" className={freq === 'annual' ? 'on' : ''} onClick={() => setFreq('annual')}>Annuel</button>
+              <button type="button" className={freq === 'quarterly' ? 'on' : ''} onClick={() => setFreq('quarterly')}>Trimestriel</button>
+            </div>
+          </div>
+
+          {t ? (
+            <div className="fin-scroll">
+              <table className="fin-table">
+                <thead>
+                  <tr>
+                    <th />
+                    {t.periods.map((p) => (
+                      <th key={p}>{p}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {t.rows
+                    .filter((row) => row.values.some((v) => v !== null))
+                    .map((row) => (
+                      <tr key={row.key}>
+                        <td>{row.label}</td>
+                        {row.values.map((v, i) => (
+                          <td key={i} className={v !== null && v < 0 ? 'neg' : ''}>
+                            {finFmt(v, row.key)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted">Pas de données {freq === 'annual' ? 'annuelles' : 'trimestrielles'} pour cette valeur avec les clés actuelles.</p>
+          )}
+          <small className="muted">
+            Montants en dollars (Md = milliards, M = millions) · Source : {(freq === 'annual' ? data.sources.annual : data.sources.quarterly) ?? '—'}
+            {data.sources.ratios ? ` · ratios : ${data.sources.ratios}` : ''}
+          </small>
+        </>
+      )}
+    </div>
+  );
+}
+
 function CompanyPanel({ symbol, bars }: { symbol: string; bars: Candle[] }) {
   const { data, error, loading } = useCompany(symbol);
   const [more, setMore] = useState(false);
@@ -550,6 +678,8 @@ function CompanyPanel({ symbol, bars }: { symbol: string; bars: Candle[] }) {
       {!loading && (error || (data && !data.available)) && (
         <div className="alert warn">{error || data?.message || 'Fiche indisponible.'}</div>
       )}
+
+      <FinancialsCard symbol={symbol} />
 
       {data?.available && (
         <>
@@ -1178,7 +1308,7 @@ function BotPanel({ bot, account, session }: { bot: ReturnType<typeof useBot>; a
    RACINE : bouton flottant + tiroir
    ========================================================= */
 
-type AiTab = 'entreprise' | 'analyste' | 'robot' | 'compte';
+type AiTab = 'entreprise' | 'analyste' | 'robot';
 
 export default function StationAI() {
   const session = useSession();
@@ -1215,7 +1345,6 @@ export default function StationAI() {
     { id: 'analyste', label: 'Analyse' },
     { id: 'entreprise', label: 'Société' },
     { id: 'robot', label: 'Robot' },
-    { id: 'compte', label: 'Compte' },
   ];
 
   return (
@@ -1302,7 +1431,6 @@ export default function StationAI() {
                   )}
                   {tab === 'entreprise' && <CompanyPanel symbol={symbol} bars={bars} />}
                   {tab === 'robot' && <BotPanel bot={bot} account={account} session={session} />}
-                  {tab === 'compte' && <AccountPanel session={session} backup={backup} />}
                 </div>
               </aside>
             </>
