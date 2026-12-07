@@ -14,6 +14,7 @@
    ========================================================= */
 
 import crypto from 'node:crypto';
+import { warrenDb } from './warrenstore.mjs';
 
 const UA = 'Mozilla/5.0 (compatible; TradingStation/1.0)';
 
@@ -154,7 +155,6 @@ const FEEDS = {
     gnews('site:apnews.com', 'Associated Press'),
     gnews('(war OR sanctions OR ceasefire OR tariffs OR election OR summit OR missile) site:bloomberg.com', 'Bloomberg'),
     { name: 'BBC News', lang: 'en', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
-    { name: 'The Guardian', lang: 'en', url: 'https://www.theguardian.com/world/rss' },
     { name: 'Al Jazeera', lang: 'en', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
     { name: 'France 24', lang: 'fr', url: 'https://www.france24.com/fr/rss' },
     { name: 'Le Monde', lang: 'fr', url: 'https://www.lemonde.fr/international/rss_full.xml' },
@@ -242,6 +242,9 @@ const SOURCE_TIER = { Reuters: 3, Bloomberg: 3, 'Associated Press': 2.5, 'Financ
 
 const FLUFF = /\b(nfl|nba|nhl|mlb|soccer|football|tennis|golf|f1|formula 1|olympic|oscars?|grammy|emmys?|celebrity|kardashian|taylor swift|royal family|prince|princess|horoscope|recipe|travel|vacation|fashion|dating|wedding|divorce|lottery|powerball|game of the week|movie review|box office|tv show|netflix series|should you (buy|invest)|best stocks? to buy|stocks? to buy now|motley fool|zacks|\$\d+ (million|billion)? in (ai|stocks)|retire(ment)? (savings|tips)|mortgage rates today|how to|here'?s why|you need to know|sport|rugby|ligue 1|télé|recette|météo|horoscope|jeux?|cinéma|série)\b/i;
 
+// Titres « conseils » et appâts à clics : ce ne sont pas des actualités.
+const CLICKBAIT = /(\b(should|could|would) (you|investors?|i) (buy|invest|sell|own|hold)|\bis it (a good time|time|too late) to\b|\bfaut-il\b|\bdois-je\b|\bwhat (to|you need to) (know|expect|watch)\b|\btop \d+\b|\b\d+ (best|top|reasons|ways|things|stocks|etfs?|dividend|cheap|under)\b|\b(stocks?|etfs?|funds?) (to|you can) (buy|own|hold|watch)\b|\bbuy (and hold )?forever\b|\bmillionaire|\bpassive income\b|\bprice prediction\b|\bwill .{0,40} (hit|reach|soar to) \$\d+ by\b|\bin 20(26|27|28|30)\?|\bbest (stocks?|etfs?|crypto|ai)\b|\bnext (nvidia|big thing)\b|\bwarren buffett.{0,30}(buy|favorite|portfolio)|\bmotley fool\b|\bzacks\b|\bseeking alpha\b|\bsponsored\b|\bopinion:|\bpodcast\b|\bhoroscope\b|\bquiz\b|\bwhy .{0,40} (could|might|may) (be|become) .{0,30}(buy|winner)|\b(prévisions?|prédictions?) (pour )?20(26|27)\b|\bpourquoi investir\b|\bcomment (investir|placer)\b|\bbon plan\b|\bnos conseils\b)/i;
+
 const KW = {
   geo: /\b(war|ceasefire|cease-fire|truce|invasion|invade|sanctions?|nato|missile|strike|attack|troops|nuclear|ukraine|russia|putin|zelensky|china|xi jinping|taiwan|iran|israel|gaza|hamas|hezbollah|lebanon|syria|north korea|opec|red sea|hormuz|embargo|coup|election|president|prime minister|summit|treaty|border|tariffs?|trade war|g7|g20|un security|guerre|cessez-le-feu|sanctions|élection|frappe|otan|trump|biden|macron)\b/i,
   macro: /\b(fed|federal reserve|powell|ecb|lagarde|boj|bank of england|central bank|interest rates?|rate (cut|hike|decision)|inflation|cpi|pce|ppi|payrolls?|jobs report|unemployment|jobless|gdp|growth|recession|pmi|ism|treasury|yields?|bond|dollar|euro|yen|oil|crude|brent|opec|gold|deficit|debt|tariffs?|economy|économie|croissance|taux|inflation|chômage|bce|banque centrale|pétrole)\b/i,
@@ -262,12 +265,30 @@ function categoryOf(item) {
 }
 
 /** Note d'importance : source sérieuse, fraîcheur, mots forts, ampleur chiffrée, sujet pertinent pour la bourse. */
+const BREAKING = new RegExp(
+  [
+    String.raw`\b(buffett|musk|bezos|gates|dimon|powell|lagarde|jensen huang|altman|zuckerberg|cook)\b.{0,40}\b(dies|dead|death|passed away|hospitali[sz]ed|meurt|décès|mort)\b`,
+    String.raw`\b(décès|mort|death|funeral|obsèques)\b.{0,25}\b(buffett|musk|bezos|gates|dimon|powell|lagarde|jensen huang|altman|zuckerberg)\b`,
+    String.raw`\b(dies|dead|death of|passed away|killed|assassinat\w*|décès|mort de|meurt|décédé)\b.{0,60}\b(ceo|chairman|founder|president|billionaire|pdg|fondateur|milliardaire|président)\b`,
+    String.raw`\b(ceo|founder|pdg|fondateur)\b.{0,40}\b(dies|dead|resigns?|steps down|fired|arrested|démissionne|limogé|arrêté)\b`,
+    String.raw`\b(quantum|quantique)\b.{0,60}\b(break|crack|threat|bitcoin|encryption|chiffrement)\b`,
+    String.raw`\bbitcoin\b.{0,50}\b(hack|crack|ban|banned|collapse|crash|etf (approval|rejected)|reserve)\b`,
+    String.raw`\b(openai|anthropic|nvidia|google|microsoft)\b.{0,60}\b(announces?|unveils?|launch(es)?|annonce|dévoile|lance)\b`,
+    String.raw`\b(halts? trading|trading halt|circuit breaker|bank run|bank failure|faillite)\b`,
+    String.raw`\b(nasa|spacex)\b.{0,50}\b(announces?|discover\w*|annonce)\b`,
+    String.raw`\b(state of emergency|martial law|coup|invasion|blockade|blocus)\b`,
+  ].join('|'),
+  'i',
+);
+
 function importance(item, now) {
-  if (FLUFF.test(item.title)) return -1;
+  if (FLUFF.test(item.title) || CLICKBAIT.test(item.title)) return -1;
   let score = SOURCE_TIER[item.source] ?? 1;
   const age = now - item.time;
   score += age < 2 * 3600_000 ? 2.5 : age < 6 * 3600_000 ? 1.5 : age < 24 * 3600_000 ? 0.5 : 0;
   if (STRONG.test(item.title)) score += 2.5;
+  // Événements rares mais déterminants (disparition d'un grand dirigeant, annonce de rupture technologique, menace sur le Bitcoin…).
+  if (BREAKING.test(item.title)) score += 3;
   const pct = item.title.match(/(\d{1,3}(?:[.,]\d+)?)\s?(?:%|percent|pour cent)/i);
   if (pct && Number(pct[1].replace(',', '.')) >= 4) score += 1.5;
   if (/\$\s?\d+(?:\.\d+)?\s?(?:billion|trillion|bn|tn)|\d+\s?(?:milliards?|billion)/i.test(item.title)) score += 1.5;
@@ -377,7 +398,7 @@ async function loadFeed(feed) {
   }
 }
 
-async function loadNews(feeds, { limit = 400, hours = 48 } = {}) {
+async function loadNews(feeds, { limit = 900, hours = 96 } = {}) {
   const lists = await Promise.all(feeds.map(async (feed) => (await loadFeed(feed)).map((item) => ({ ...item, feedCat: feed.cat }))));
   const horizon = Date.now() - hours * 3600_000;
   const seen = new Set();
@@ -410,14 +431,14 @@ async function loadScope(scope, symbol = '') {
   if (scope === 'symbol') {
     const raw = await loadNews(symbolFeeds(symbol), { hours: 48 });
     return raw
-      .filter((item) => !FLUFF.test(item.title))
+      .filter((item) => !FLUFF.test(item.title) && !CLICKBAIT.test(item.title))
       .map((item) => enrich({ ...item, category: 'micro', score: round1(SOURCE_TIER[item.source] ?? 1.5), symbols: [symbol] }))
       .slice(0, 60);
   }
 
   const cats = scope === 'top' ? ['geo', 'macro', 'micro'] : scope === 'markets' ? ['macro', 'micro'] : [scope === 'world' ? 'geo' : scope];
   const feeds = [...new Map(cats.flatMap((c) => FEEDS[c] ?? []).map((f) => [f.url, f])).values()];
-  const raw = await loadNews(feeds, { hours: 48 });
+  const raw = await loadNews(feeds, { hours: 96 });
 
   const scored = raw
     .map((item) => {
@@ -426,15 +447,22 @@ async function loadScope(scope, symbol = '') {
     })
     .filter((item) => item.category && cats.includes(item.category) && item.score > 0);
 
-  let min = MIN_SCORE;
-  let kept = scored.filter((item) => item.score >= min);
-  while (kept.length < 25 && min > 3) {
-    min -= 0.5;
+  // « À la une » garde les nouvelles les plus fortes ; les autres onglets montrent TOUTES les vraies actualités
+  // (même moins importantes), seuls les sujets hors sujet et les titres-conseils sont écartés.
+  let kept;
+  if (scope === 'top') {
+    let min = MIN_SCORE;
     kept = scored.filter((item) => item.score >= min);
+    while (kept.length < 25 && min > 3) {
+      min -= 0.5;
+      kept = scored.filter((item) => item.score >= min);
+    }
+  } else {
+    kept = scored;
   }
 
   const out = scope === 'top' ? kept.sort((a, b) => b.score - a.score) : kept.sort((a, b) => b.time - a.time);
-  return out.slice(0, 400).map((item) => enrich({ ...item, score: round1(item.score) }));
+  return out.slice(0, 800).map((item) => enrich({ ...item, score: round1(item.score) }));
 }
 
 const round1 = (v) => Math.round(v * 10) / 10;
@@ -515,8 +543,8 @@ async function refreshScope(key, scope, symbol) {
   const job = (async () => {
     const items = await loadScope(scope, symbol);
     scopeCache.set(key, { at: Date.now(), items });
-    // Les 40 premiers titres sont traduits à l'avance : l'ouverture de l'onglet est immédiate.
-    void frenchItems(items.slice(0, 40)).catch(() => {});
+    // Les 150 premiers titres sont traduits à l'avance : l'ouverture de l'onglet est immédiate.
+    void frenchItems(items.slice(0, 150)).then((fr) => warrenDb.news([...fr, ...items.slice(150)], scope)).catch(() => {});
     return items;
   })().finally(() => scopeInflight.delete(key));
   scopeInflight.set(key, job);

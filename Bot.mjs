@@ -36,9 +36,14 @@ import crypto from 'node:crypto';
 import {
   STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, metricsOf, DEFAULT_COST_BPS, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './Engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
+} from './engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
+import { getFinancials } from './financials.mjs';
+import { warrenDb } from './warrenstore.mjs';
+import { fundamentalScore, CRYPTO_LINKED } from './scoring.mjs';
+import { randomGenome, mutate, crossover, evaluate as evalGenome, passes as genomePasses, scoreOf as genomeScore, keyOf as genomeKey, describe as describeGenome, firesNow, ATOM_COUNT, sigsOf } from './genome.mjs';
+import { loadLong, getLong, longStatus, bucketTrades, summarize, WINDOWS } from './longhistory.mjs';
 
 const UNIVERSE = [
   'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'AMD', 'NFLX',
@@ -51,11 +56,11 @@ const UNIVERSE = [
 ];
 const SCALP_LIST = ['NVDA', 'TSLA', 'AAPL', 'AMD', 'META', 'AMZN', 'MSFT', 'SPY', 'QQQ', 'PLTR'];
 
-const TFS = { trend: ['1day'], momentum: ['1day'], meanrev: ['1h', '1day'], breakout: ['1h', '1day'], scalp: ['5min'] };
+const TFS = { trend: ['1day'], momentum: ['1day'], volatility: ['1day'], mtf: ['1day'], quant: ['1day'], meanrev: ['1h', '1day'], breakout: ['1h', '1day'], scalp: ['5min'] };
 const STRAT_LABEL = {
-  trend: 'Tendance', meanrev: 'Retour à la moyenne', breakout: 'Cassure', momentum: 'Momentum', scalp: 'Scalping', event: 'Événement',
+  trend: 'Tendance', meanrev: 'Retour à la moyenne', breakout: 'Cassure', momentum: 'Momentum', scalp: 'Scalping', event: 'Événement', volatility: 'Volatilité', mtf: 'Multi-échelles', quant: 'Quantitative', lib: 'Bibliothèque',
 };
-const ALL_STRATS = ['trend', 'meanrev', 'breakout', 'momentum', 'scalp', 'event'];
+const ALL_STRATS = ['trend', 'meanrev', 'breakout', 'momentum', 'volatility', 'mtf', 'quant', 'scalp', 'event', 'lib'];
 
 const STATUS_MULT = { 'validée': 1.1, validation: 1, simulation: 0.85, 'développement': 0.7, suspendue: 0, 'abandonnée': 0 };
 const CYCLE_MS = 30_000;
@@ -101,11 +106,14 @@ export function startBot(ctx) {
   } = ctx;
 
   const data = ctx.data ?? createData(loadHistory);
+  const isPrimary = ctx.isPrimary ?? (() => true);
   const rawPseudo = (process.env.BOT_PSEUDO || 'Warren').trim();
   const pseudo = rawPseudo.toLowerCase();
-  const universe = UNIVERSE.filter((s) => symbolSet.has(s));
+  const coreUniverse = UNIVERSE.filter((s) => symbolSet.has(s));
+  const NO_TRADE = new Set(['TQQQ', 'SQQQ', 'SPXL', 'SPXS', 'SOXL', 'SOXS', 'VXX', 'UUP', 'BITO']); // produits à levier ou à terme : hors périmètre
+  const extraUniverse = [...symbolSet].filter((s) => !coreUniverse.includes(s) && !NO_TRADE.has(s));
+  const universe = [...coreUniverse, ...extraUniverse];
   const scalpList = SCALP_LIST.filter((s) => symbolSet.has(s));
-  const trainList = universe;
   let generated = '';
 
   let pin = (process.env.BOT_PIN || '').trim();
@@ -193,6 +201,7 @@ export function startBot(ctx) {
 
   const log = (symbol, action, reason) => {
     account.botLog.unshift({ t: Date.now(), symbol, action, reason });
+    void warrenDb.decision({ t: Date.now(), symbol, action, reason });
     if (account.botLog.length > LOG_MAX) account.botLog.length = LOG_MAX;
     dirty.add(pseudo);
   };
@@ -229,6 +238,7 @@ export function startBot(ctx) {
   const tech = (level, text) => {
     brain.tech = Array.isArray(brain.tech) ? brain.tech : [];
     brain.tech.unshift({ t: Date.now(), level, text });
+    void warrenDb.event({ t: Date.now(), level, text });
     if (brain.tech.length > 300) brain.tech.length = 300;
     dirty.add(pseudo);
   };
@@ -252,11 +262,14 @@ export function startBot(ctx) {
     return 'simulation';
   };
 
+  let libSeen = null;
+  const fundView = new Map(); // dernières analyses fondamentales faites par Warren (affichées dans le centre admin)
   async function runBacktest() {
     if (status.backtesting) return;
     status.backtesting = true;
     const t0 = Date.now();
     tech('info', 'Entraînement : début (validation walk-forward, frais et glissement inclus).');
+    void loadLong((m) => tech('info', m)).catch((e) => tech('warn', `Historique long indisponible : ${e.message}`));
 
     try {
       // Grille de paramètres : seuil de signal × largeur du stop × distance de l'objectif.
@@ -270,28 +283,48 @@ export function startBot(ctx) {
       const sample = {}; // strat -> série de référence pour les dates
       let samples = 0;
       let sims = 0;
+      let mcPaths = 0;
       let fetched = 0;
+      const libSeries = [];
+
+      // Recherche : grille fixe + réglage en service + variations aléatoires autour du champion + tirages globaux.
+      const rnd = (a, b) => a + Math.random() * (b - a);
+      const r2 = (x) => Math.round(x * 100) / 100;
+      const paramSets = (strat) => {
+        const st = brain.strat[strat];
+        const m = new Map();
+        const add = (th, sm, tm, hm = 1) => m.set(`${th}|${sm}|${tm}|${hm}`, { th, sm, tm, hm });
+        for (const th of THRESH) for (const sm of SM) for (const tm of TM) add(th, sm, tm, 1);
+        add(st.minSig, st.stopMul ?? 1, st.targetMul ?? 1, st.holdMul ?? 1);
+        for (let k = 0; k < 30; k++) {
+          if (k < 18) add(r2(clamp(st.minSig + rnd(-0.1, 0.1), 0.25, 0.85)), r2(clamp((st.stopMul ?? 1) * rnd(0.8, 1.25), 0.5, 2.2)), r2(clamp((st.targetMul ?? 1) * rnd(0.8, 1.25), 0.5, 3)), r2(clamp((st.holdMul ?? 1) * rnd(0.8, 1.25), 0.5, 2)));
+          else add(r2(rnd(0.25, 0.8)), r2(rnd(0.5, 2.2)), r2(rnd(0.5, 3)), r2(rnd(0.6, 1.8)));
+        }
+        return [...m.values()];
+      };
+      const PS = {};
+      for (const x of [...SWING_STRATEGIES, 'scalp']) PS[x] = paramSets(x);
 
       const lab = async (strat, S, perSymbol, costBps) => {
         const sigs = precompute(S, strat);
         sample[strat] ??= S;
-        for (const th of THRESH) {
-          for (const sm of SM) {
-            for (const tm of TM) {
-              const trades = simulate(S, strat, th, 210, { sigs, stopMul: sm, targetMul: tm, costBps });
-              sims += trades.length;
-              const bucket = ((pool[strat] ??= {})[`${th}|${sm}|${tm}`] ??= { th, sm, tm, tr: [], a: [], b: [], all: [] });
-              for (const t of trades) {
-                if (t.p < TRAIN_END) bucket.tr.push(t.R);
-                else if (t.p < 0.8) bucket.a.push(t.R);
-                else bucket.b.push(t.R);
-                if (t.p >= TRAIN_END) bucket.all.push(t);
-                if (perSymbol && th === 0.45 && sm === 1 && tm === 1.5) perSymbol.push(t.R);
-              }
-            }
+        for (const { th, sm, tm, hm } of PS[strat]) {
+          const trades = simulate(S, strat, th, 210, { sigs, stopMul: sm, targetMul: tm, holdMul: hm, costBps });
+          sims += trades.length;
+          const bucket = ((pool[strat] ??= {})[`${th}|${sm}|${tm}|${hm}`] ??= { th, sm, tm, hm, tr: [], a: [], b: [], all: [] });
+          for (const t of trades) {
+            if (t.p < TRAIN_END) bucket.tr.push(t.R);
+            else if (t.p < 0.8) bucket.a.push(t.R);
+            else bucket.b.push(t.R);
+            if (t.p >= TRAIN_END) bucket.all.push(t);
+            if (perSymbol && th === 0.45 && sm === 1 && tm === 1.5 && hm === 1) perSymbol.push(t.R);
           }
         }
       };
+
+      // Échantillon : les valeurs de référence + un tirage aléatoire des autres ; toutes finissent par être couvertes.
+      const shuffled = [...extraUniverse].sort(() => Math.random() - 0.5);
+      const trainList = [...coreUniverse, ...shuffled.slice(0, 140)];
 
       for (const symbol of trainList) {
         let S;
@@ -303,6 +336,7 @@ export function startBot(ctx) {
           continue;
         }
         if (S.n < 320) continue;
+        libSeries.push(S);
         samples += S.n;
         const mine = [];
         for (const strat of SWING_STRATEGIES) await lab(strat, S, mine, DEFAULT_COST_BPS.daily);
@@ -342,7 +376,7 @@ export function startBot(ctx) {
           if (!challenger || sc > challenger.sc) challenger = { k, c, sc };
         }
         // Champion : réglage actuellement en service, évalué sur les MÊMES données de validation.
-        const champKey = `${st.minSig}|${st.stopMul ?? 1}|${st.targetMul ?? 1}`;
+        const champKey = `${st.minSig}|${st.stopMul ?? 1}|${st.targetMul ?? 1}|${st.holdMul ?? 1}`;
         const champion = pool[strat]?.[champKey];
 
         const testScore = (c) => avg([...c.a, ...c.b]);
@@ -350,17 +384,19 @@ export function startBot(ctx) {
         const cpTest = champion && champion.a.length + champion.b.length >= 20 ? testScore(champion) : null;
 
         // Promotion : seulement si le challenger fait mieux que le champion sur données inédites.
-        const promote = cpTest === null || chTest > cpTest + 0.01;
+        // Il doit faire mieux d'au moins 0,02 R ET sur chacun des deux plis : un gain dû au hasard d'un échantillon ne passe pas.
+        const promote = cpTest === null || (chTest > cpTest + 0.02 && avg(challenger.c.a) > avg(champion.a) && avg(challenger.c.b) > avg(champion.b));
         const use = promote ? challenger.c : champion;
         const useKey = promote ? challenger.k : champKey;
 
-        if (promote && cpTest !== null && (use.th !== st.minSig || use.sm !== (st.stopMul ?? 1) || use.tm !== (st.targetMul ?? 1))) {
-          changes.push(`${STRAT_LABEL[strat]} : seuil ${st.minSig}→${use.th}, stop ×${st.stopMul ?? 1}→${use.sm}, objectif ×${st.targetMul ?? 1}→${use.tm} (validation ${round(cpTest, 3)} R → ${round(chTest, 3)} R)`);
+        if (promote && cpTest !== null && (use.th !== st.minSig || use.sm !== (st.stopMul ?? 1) || use.tm !== (st.targetMul ?? 1) || use.hm !== (st.holdMul ?? 1))) {
+          changes.push(`${STRAT_LABEL[strat]} : seuil ${st.minSig}→${use.th}, stop ×${st.stopMul ?? 1}→${use.sm}, objectif ×${st.targetMul ?? 1}→${use.tm}, durée ×${st.holdMul ?? 1}→${use.hm} (validation ${round(cpTest, 3)} R → ${round(chTest, 3)} R)`);
         }
 
         st.minSig = use.th;
         st.stopMul = use.sm;
         st.targetMul = use.tm;
+        st.holdMul = use.hm;
 
         const A = avg(use.a);
         const B = avg(use.b);
@@ -402,17 +438,136 @@ export function startBot(ctx) {
         brain.ver = (brain.ver ?? 0) + 1;
         brain.versions.unshift({ v: `V${brain.ver}`, at: Date.now(), oos: globalOos, changes: brain.versions.length ? changes : ['Version initiale : réglages issus du premier entraînement.'], params: snapshot() });
         brain.versions = brain.versions.slice(0, 30);
+        void warrenDb.version(brain.versions[0]);
         tech('info', `Nouvelle version V${brain.ver} promue (${changes.length || 1} changement(s)) : ${changes.slice(0, 2).join(' | ')}`);
       } else {
         tech('info', `Aucune promotion : le challenger n'a pas dépassé la version V${brain.ver} sur les données de validation.`);
       }
 
+      // ---- Bibliothèque de stratégies : recherche de combinaisons de conditions (génomes), validées hors échantillon ----
+      try {
+        brain.hof = brain.hof ?? [];
+        const budgetMs = Number(process.env.WARREN_GENOME_SECONDS ?? 40) * 1000;
+        if (libSeries.length >= 30) {
+          const shuf = [...libSeries].sort(() => Math.random() - 0.5);
+          const half = Math.floor(shuf.length / 2);
+          const setA = shuf.slice(0, Math.min(45, half));
+          const setB = shuf.slice(half, half + Math.min(45, shuf.length - half));
+          const tg = Date.now();
+          let tested = 0;
+          let found = 0;
+          const simsOf = (e) => e.trades;
+          // 1) les génomes déjà retenus sont re-testés sur de NOUVEAUX échantillons : ils doivent continuer à réussir
+          for (const h of brain.hof) {
+            const e = evalGenome(h.g, setB, DEFAULT_COST_BPS.daily);
+            sims += simsOf(e);
+            h.runs = (h.runs ?? 1) + 1;
+            if (genomePasses(e)) { h.ok = (h.ok ?? 1) + 1; h.score = round(0.5 * (h.score ?? genomeScore(e)) + 0.5 * genomeScore(e), 3); h.stats = { a: round(e.a, 3), b: round(e.b, 3), n: e.nA + e.nB, sym: round(e.symShare, 2), stress: e.stressR == null ? null : round(e.stressR, 3) }; }
+            else h.ko = (h.ko ?? 0) + 1;
+          }
+          brain.hof = brain.hof.filter((h) => (h.ko ?? 0) < 3 || (h.ok ?? 1) / (h.runs ?? 1) > 0.5);
+          // 2) nouvelles explorations : tirages aléatoires, mutations et croisements des meilleurs
+          libSeen = libSeen ?? new Set();
+          while (Date.now() - tg < budgetMs) {
+            for (let k = 0; k < 20; k++) {
+              const r = Math.random();
+              let g;
+              if (brain.hof.length >= 2 && r < 0.25) g = crossover(brain.hof[Math.floor(Math.random() * brain.hof.length)].g, brain.hof[Math.floor(Math.random() * brain.hof.length)].g);
+              else if (brain.hof.length && r < 0.6) g = mutate(brain.hof[Math.floor(Math.random() * brain.hof.length)].g);
+              else g = randomGenome();
+              const key = genomeKey(g);
+              if (libSeen.has(key)) continue; // jamais deux fois le même test
+              libSeen.add(key);
+              const e = evalGenome(g, setA, DEFAULT_COST_BPS.daily);
+              tested += 1;
+              sims += simsOf(e);
+              if (!genomePasses(e)) continue;
+              // confirmation sur un autre échantillon de valeurs
+              const e2 = evalGenome(g, setB, DEFAULT_COST_BPS.daily);
+              sims += simsOf(e2);
+              if (!genomePasses(e2)) continue;
+              found += 1;
+              const sc = round((genomeScore(e) + genomeScore(e2)) / 2, 3);
+              if (!brain.hof.some((h) => genomeKey(h.g) === key)) brain.hof.push({ g, at: Date.now(), runs: 2, ok: 2, ko: 0, score: sc, stats: { a: round(e2.a, 3), b: round(e2.b, 3), n: e2.nA + e2.nB, sym: round(e2.symShare, 2), stress: e2.stressR == null ? null : round(e2.stressR, 3) } });
+            }
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (libSeen.size > 400_000) libSeen.clear();
+          }
+          brain.hof.sort((x, y) => y.score - x.score);
+          brain.hof = brain.hof.slice(0, 40);
+          brain.genomesTested = (brain.genomesTested ?? 0) + tested;
+          const lib = brain.strat.lib;
+          const solid = brain.hof.filter((h) => (h.ok ?? 0) >= 3);
+          lib.bt = solid.length ? { oos: round(avg(solid.map((h) => h.score)), 3), foldA: round(avg(solid.map((h) => h.stats?.a ?? 0)), 3), foldB: round(avg(solid.map((h) => h.stats?.b ?? 0)), 3) } : null;
+          lib.status = solid.length >= 3 ? 'validée' : brain.hof.length ? 'simulation' : 'développement';
+          // Test de taille de position : la bibliothèque confirmée, jouée avec 0,5 / 1 / 2 / 3 % de risque par trade
+          if (solid.length) {
+            const pool = [];
+            for (const h of solid.slice(0, 15)) pool.push(...(evalGenome(h.g, setB, DEFAULT_COST_BPS.daily).rs ?? []));
+            if (pool.length >= 60) {
+              brain.sizing = {};
+              for (const risk of [0.005, 0.01, 0.02, 0.03]) {
+                const m = monteCarlo(pool, risk, 60, 60_000);
+                mcPaths += 60_000;
+                brain.sizing[risk] = { p5: m.p5, p50: m.p50, p95: m.p95, probDD12: m.probDD12, probDD25: m.probDD25 };
+              }
+              brain.sizing.n = pool.length;
+            }
+          }
+          tech('info', `Bibliothèque : ${tested.toLocaleString('fr-FR')} nouvelles combinaisons testées (${found} ont réussi deux validations), ${brain.hof.length} en réserve dont ${solid.length} confirmées 3 fois ou plus. Total testé : ${brain.genomesTested.toLocaleString('fr-FR')} sur ${ATOM_COUNT} conditions.`);
+        }
+      } catch (error) {
+        tech('warn', `Bibliothèque de stratégies : erreur ${error.message}`);
+      }
+
+      // ---- Tests de crise sur 20 à 30 ans d'historique (2000, 2008, 2011, 2015, 2018, Covid, 2022) ----
+      try {
+        const long = getLong();
+        if (long?.length) {
+          const merge = (acc, b) => { for (const k of Object.keys(b)) (acc[k] ??= []).push(...b[k]); };
+          // stratégies classiques : une fois par heure au plus
+          if (Date.now() - (brain.crisisAt ?? 0) > 3600_000) {
+            brain.crisis = {};
+            for (const strat of SWING_STRATEGIES) {
+              const acc = {};
+              for (const S of long) {
+                const trades = simulate(S, strat, brain.strat[strat].minSig, 210, { sigs: precompute(S, strat), stopMul: brain.strat[strat].stopMul ?? 1, targetMul: brain.strat[strat].targetMul ?? 1, holdMul: brain.strat[strat].holdMul ?? 1, costBps: DEFAULT_COST_BPS.daily });
+                sims += trades.length;
+                merge(acc, bucketTrades(S, trades));
+              }
+              brain.crisis[strat] = summarize(acc);
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+            brain.crisisAt = Date.now();
+            tech('info', `Tests de crise : ${SWING_STRATEGIES.length} stratégies rejouées sur ${long.length} valeurs depuis ${longStatus.firstYear}.`);
+          }
+          // stratégies de la bibliothèque
+          for (const h of (brain.hof ?? []).slice(0, 25)) {
+            if (h.crisis && h.crisisAt && Date.now() - h.crisisAt < 6 * 3600_000) continue;
+            const acc = {};
+            for (const S of long) {
+              const trades = simulate(S, 'trend', 0.5, 210, { sigs: sigsOf(S, h.g), costBps: DEFAULT_COST_BPS.daily });
+              sims += trades.length;
+              merge(acc, bucketTrades(S, trades));
+            }
+            h.crisis = summarize(acc);
+            h.crisisAt = Date.now();
+            const crises = h.crisis.filter((w) => w.kind === 'crise' && w.n >= 15);
+            h.crisisScore = crises.length >= 3 ? round(avg(crises.map((w) => w.r)), 3) : null;
+            h.robust = h.crisisScore != null && h.crisisScore > -0.05 && crises.filter((w) => w.r > 0).length >= Math.ceil(crises.length / 2);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+      } catch (error) {
+        tech('warn', `Tests de crise : erreur ${error.message}`);
+      }
+
       // Monte-Carlo : plusieurs centaines de milliers de trajectoires de 60 trades sur les trades de VALIDATION.
       let mc = null;
       const runs = [];
-      for (let k = 0; k < 4 && allR.length >= 20; k++) {
+      for (let k = 0; k < 8 && allR.length >= 20; k++) {
         runs.push(monteCarlo(allR, BASE_RISK, 60, 250_000));
-        sims += 250_000;
+        mcPaths += 250_000;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       if (runs.length) {
@@ -420,10 +575,12 @@ export function startBot(ctx) {
         mc = { p5: m('p5'), p50: m('p50'), p95: m('p95'), probDD12: m('probDD12'), probDD25: m('probDD25'), paths: runs.length * 250_000 };
       }
 
-      brain.edge = edge;
+      brain.edge = { ...brain.edge, ...edge };
       brain.mc = mc;
       brain.trained += 1;
       brain.simCount = (brain.simCount ?? 0) + sims;
+      brain.mcCount = (brain.mcCount ?? 0) + mcPaths;
+      brain.runSeconds = (brain.runSeconds ?? 0) + (Date.now() - t0) / 1000;
       brain.lastBacktest = Date.now();
       brain.generation += 1;
       brain.backtest = { samples, symbols: Object.keys(edge).length, sims, seconds: Math.round((Date.now() - t0) / 1000), fetched };
@@ -438,6 +595,11 @@ export function startBot(ctx) {
             (mc ? `Monte-Carlo ${mc.paths.toLocaleString('fr-FR')} trajectoires : repli > 12 % = ${Math.round(mc.probDD12 * 100)} %.` : ''),
         );
       }
+      // Historique permanent en base (si PostgreSQL) : une ligne par entraînement + instantané de chaque stratégie.
+      void warrenDb
+        .run({ sims, mcPaths, seconds: brain.backtest.seconds, symbols: brain.backtest.symbols, samples, version: `V${brain.ver}`, oos: globalOosNow(), promoted: Boolean(brain.versions[0] && Date.now() - brain.versions[0].at < 60_000), details: { fetched } })
+        .then((runId) => warrenDb.strategies(runId, ALL_STRATS.map((x) => ({ strat: x, status: brain.strat[x].status, params: { minSig: brain.strat[x].minSig, stopMul: brain.strat[x].stopMul ?? 1, targetMul: brain.strat[x].targetMul ?? 1, holdMul: brain.strat[x].holdMul ?? 1 }, metrics: brain.strat[x].metrics ?? null, bt: brain.strat[x].bt ?? null }))))
+        .catch(() => {});
       tech('info', `Entraînement terminé en ${brain.backtest.seconds} s : ${sims.toLocaleString('fr-FR')} simulations, ${fetched} séries, ${ALL_STRATS.filter((x) => brain.strat[x].status === 'validée').length} stratégie(s) validée(s).`);
       log('—', 'Apprentissage', `${sims.toLocaleString('fr-FR')} simulations terminées (total ${brain.simCount.toLocaleString('fr-FR')}) : réglages et poids mis à jour.`);
     } catch (error) {
@@ -543,12 +705,21 @@ export function startBot(ctx) {
     const cands = [];
     const cache = { '1day': D };
 
-    for (const strat of ['trend', 'momentum', 'meanrev', 'breakout']) {
+    for (const strat of SWING_STRATEGIES) {
       for (const tf of TFS[strat]) {
         const S = cache[tf] ?? (cache[tf] = (await data.series(symbol, tf, 700)).S);
         if (S.n < 120) continue;
         const r = STRATEGIES[strat](S, S.n - 1);
         if (r && Math.abs(r.sig) >= brain.strat[strat].minSig) cands.push({ strat, tf, ...r, S });
+      }
+    }
+
+    // Bibliothèque : stratégies composées validées hors échantillon (au moins 2 confirmations), déclenchées sur la dernière barre.
+    for (const h of (brain.hof ?? []).filter((x) => (x.ok ?? 0) >= 2 && !(x.crisisScore != null && x.crisisScore < -0.15)).slice(0, 15)) {
+      try {
+        if (firesNow(D, h.g)) cands.push({ strat: 'lib', tf: '1day', sig: h.g.dir * 0.7, why: [describeGenome(h.g), `validée hors échantillon (${h.stats?.a >= 0 ? '+' : ''}${h.stats?.a}/${h.stats?.b} R par trade)`], stopATR: h.g.stop, targetATR: h.g.target, hold: h.g.hold, S: D });
+      } catch {
+        // condition non calculable sur cette valeur : ignorée
       }
     }
 
@@ -560,7 +731,17 @@ export function startBot(ctx) {
       }
     }
 
-    const news = await symbolNews(symbol, now);
+    let news = await symbolNews(symbol, now);
+    // Valeurs liées au Bitcoin : le ton des actualités crypto compte presque autant que celui de la valeur elle-même.
+    if (CRYPTO_LINKED.has(symbol) && status.sentiment?.crypto) news = { ...news, value: clamp(news.value + 0.7 * status.sentiment.crypto, -1, 1) };
+    let fund = null;
+    try {
+      const finBody = await getFinancials(symbol, { allowFetch: false }); // cache seul : le quota est réservé aux valeurs retenues
+      fund = fundamentalScore(finBody, { price: D.close[D.n - 1] });
+      if (fund) fundView.set(symbol, { at: Date.now(), value: round(fund.value, 2), why: fund.why, source: fund.source, ratios: finBody?.ratios ? { pe: finBody.ratios.pe, ps: finBody.ratios.ps, peg: finBody.ratios.peg, netMargin: finBody.ratios.netMargin, roe: finBody.ratios.roe, debtToEquity: finBody.ratios.debtToEquity } : null, estimates: finBody?.estimates ? { years: finBody.estimates.years, last: finBody.estimates.results?.[0] ?? null, reco: finBody.estimates.reco } : null, price: D.close[D.n - 1] });
+    } catch {
+      // fondamentaux indisponibles : ils ne pèsent pas dans la décision
+    }
     const ern = earningsState(ctxm.earnList, symbol);
     const last = D.close[D.n - 1];
 
@@ -588,26 +769,123 @@ export function startBot(ctx) {
         else if (news.value * dir > 0.4) adj *= 1.1;
       }
       adj *= 1 + 0.12 * clamp(ctxm.macro.bias, -1.5, 1.5) * dir;
+      // Fondamentaux : de bons comptes appuient un achat et pénalisent une vente à découvert, et inversement.
+      if (fund && c.strat !== 'event' && c.strat !== 'scalp') adj *= 1 + 0.18 * fund.value * dir;
 
       const why = [...c.why];
       if (news.value * dir < -0.4) why.push('actualités contraires');
       if (news.value * dir > 0.4) why.push('actualités favorables');
+      if (fund && Math.abs(fund.value) > 0.25) why.push(`fondamentaux ${fund.value * dir > 0 ? 'favorables' : 'défavorables'} (${fund.why[0]})`);
 
       const atr = c.S.atr[c.S.n - 1];
       if (!(atr > 0)) continue;
-      out.push({ symbol, strat: c.strat, tf: c.tf, dir, adj, sig: c.sig, why, stopATR: c.stopATR * (brain.strat[c.strat].stopMul ?? 1), targetATR: c.targetATR * (brain.strat[c.strat].targetMul ?? 1), hold: c.hold, atr, price: c.S.close[c.S.n - 1], earningsSoon: ern.soon });
+      out.push({ symbol, strat: c.strat, tf: c.tf, dir, adj, sig: c.sig, why, stopATR: c.stopATR * (brain.strat[c.strat].stopMul ?? 1), targetATR: c.targetATR * (brain.strat[c.strat].targetMul ?? 1), hold: c.hold * (brain.strat[c.strat].holdMul ?? 1), atr, price: c.S.close[c.S.n - 1], earningsSoon: ern.soon });
     }
 
     out.sort((a, b) => b.adj - a.adj);
+    lastCands.set(symbol, out);
     return out[0] ?? null;
+  }
+
+
+  /* ================== 3b. PORTEFEUILLES VIRTUELS PAR STRATÉGIE ================== */
+  // Chaque stratégie dispose de 100 000 (virtuels) et trade seule, sans tenir compte des autres :
+  // on mesure ainsi ce que chacune vaut réellement, indépendamment du portefeuille principal de Warren.
+  const lastCands = new Map();
+  const SHADOW_CAPITAL = 100_000;
+  const SHADOW_MAX_OPEN = 6;
+  const SHADOW_RISK = 0.01;
+  brain.shadow = brain.shadow ?? {};
+  for (const s of ALL_STRATS) {
+    brain.shadow[s] = { realized: 0, open: {}, closed: [], eq: [], ...(brain.shadow[s] ?? {}) };
+  }
+
+  const shadowCost = (tf, notional) => notional * ((tf === '1day' ? DEFAULT_COST_BPS.daily : DEFAULT_COST_BPS.intraday) / 10000);
+
+  function shadowEnter(c, now) {
+    const sh = brain.shadow[c.strat];
+    if (!sh || c.adj < ENTRY_MIN || sh.open[c.symbol] || Object.keys(sh.open).length >= SHADOW_MAX_OPEN) return;
+    const equity = SHADOW_CAPITAL + sh.realized;
+    const stopDist = c.stopATR * c.atr;
+    if (!(stopDist > 0)) return;
+    const q = quoteCache.get(c.symbol);
+    if (!q || now - q.at > 180_000) return; // entrée au cours réel du moment, jamais sur une bougie ancienne
+    const px = q.price;
+    const qty = Math.min((equity * SHADOW_RISK) / stopDist, (equity * 0.2) / px);
+    if (!(qty > 0)) return;
+    sh.open[c.symbol] = {
+      t: now, dir: c.dir, entry: px, qty: round(qty, 4), tf: c.tf, hold: c.hold, riskPx: stopDist,
+      stop: px - c.dir * stopDist, target: px + c.dir * c.targetATR * c.atr, why: c.why.slice(0, 2),
+    };
+    sh.realized -= shadowCost(c.tf, qty * px);
+    dirty.add(pseudo);
+  }
+
+  function shadowManage(now) {
+    for (const strat of ALL_STRATS) {
+      const sh = brain.shadow[strat];
+      for (const [symbol, o] of Object.entries(sh.open)) {
+        const q = quoteCache.get(symbol);
+        if (!q || now - q.at > 300_000) continue;
+        const px = q.price;
+        let reason = '';
+        if (o.dir > 0 ? px <= o.stop : px >= o.stop) reason = 'stop';
+        else if (o.dir > 0 ? px >= o.target : px <= o.target) reason = 'objectif';
+        else if (now - o.t > holdMs(strat, o.tf, o.hold)) reason = 'durée';
+        if (!reason) continue;
+        const gross = (px - o.entry) * o.dir * o.qty;
+        const pnl = gross - shadowCost(o.tf, o.qty * px);
+        sh.realized += pnl;
+        void warrenDb.shadowTrade({ strat, symbol, dir: o.dir, entry: o.entry, exit: px, pnl, R: round(gross / (o.riskPx * o.qty), 2), reason, t0: o.t, t1: now });
+        sh.closed.unshift({ symbol, dir: o.dir, entry: round(o.entry, 2), exit: round(px, 2), pnl: round(pnl, 2), R: round(gross / (o.riskPx * o.qty), 2), reason, t0: o.t, t1: now });
+        if (sh.closed.length > 200) sh.closed.length = 200;
+        delete sh.open[symbol];
+        dirty.add(pseudo);
+      }
+      const unreal = Object.entries(sh.open).reduce((a, [sym, o]) => {
+        const q = quoteCache.get(sym);
+        return a + (q ? (q.price - o.entry) * o.dir * o.qty : 0);
+      }, 0);
+      const eq = SHADOW_CAPITAL + sh.realized + unreal;
+      if (!sh.eq.length || now - sh.eq[sh.eq.length - 1].t > 3600_000) {
+        sh.eq.push({ t: now, e: round(eq, 2) });
+        if (sh.eq.length > 3000) sh.eq.splice(0, sh.eq.length - 3000);
+      }
+      sh.last = round(eq, 2);
+    }
+  }
+
+  function shadowView() {
+    return ALL_STRATS.map((s) => {
+      const sh = brain.shadow[s];
+      const c = sh.closed;
+      const wins = c.filter((x) => x.pnl > 0);
+      const gp = wins.reduce((a, x) => a + x.pnl, 0);
+      const gl = -c.filter((x) => x.pnl <= 0).reduce((a, x) => a + x.pnl, 0);
+      let peak = SHADOW_CAPITAL, mdd = 0;
+      for (const p of sh.eq) { peak = Math.max(peak, p.e); mdd = Math.max(mdd, 1 - p.e / peak); }
+      const eq = sh.last ?? SHADOW_CAPITAL + sh.realized;
+      return {
+        id: s, label: STRAT_LABEL[s], status: brain.strat[s].status,
+        equity: round(eq, 0), returnPct: round((eq / SHADOW_CAPITAL - 1) * 100, 2),
+        trades: c.length, open: Object.keys(sh.open).length,
+        winRate: c.length ? round((wins.length / c.length) * 100, 0) : null,
+        profitFactor: gl > 0 ? round(gp / gl, 2) : null,
+        avgR: c.length ? round(c.reduce((a, x) => a + x.R, 0) / c.length, 2) : null,
+        maxDD: round(mdd * 100, 1),
+        recent: c.slice(0, 8),
+      };
+    });
   }
 
   /* ================== 4. CYCLE ================== */
 
   async function marketSentiment(now) {
     try {
-      const s = sentimentOf(await getHeadlines('markets'), now);
-      status.sentiment = { market: s.value, hits: s.hits };
+      const items = await getHeadlines('markets');
+      const s = sentimentOf(items, now);
+      const cr = sentimentOf(items.filter((i) => /bitcoin|crypto|ethereum|\bbtc\b/i.test(i.title)), now);
+      status.sentiment = { market: s.value, hits: s.hits, crypto: cr.value, cryptoHits: cr.hits };
     } catch {
       // dernière valeur conservée
     }
@@ -620,6 +898,7 @@ export function startBot(ctx) {
   let rrScalp = 0;
 
   async function cycle() {
+    if (!isPrimary()) return;
     try {
       const now = Date.now();
       status.lastRun = now;
@@ -628,18 +907,20 @@ export function startBot(ctx) {
       // Courbe de capital (un point par heure) : source des rendements journaliers, hebdo, mensuels, annuels.
       brain.equityLog = Array.isArray(brain.equityLog) ? brain.equityLog : [];
       if (!brain.equityLog.length || now - brain.equityLog[brain.equityLog.length - 1].t > 3600_000) {
-        brain.equityLog.push({ t: now, e: round(totalEquityOf(account.portfolio, currentFx()), 2) });
+        brain.equityLog.push({ t: now, e: round(totalEquityOf(account.portfolio, currentFx()), 2), b: quoteCache.get('SPY')?.price ?? null });
         if (brain.equityLog.length > 9000) brain.equityLog.splice(0, brain.equityLog.length - 9000);
         dirty.add(pseudo);
       }
-      if (now - brain.lastBacktest > BACKTEST_EVERY_MS) void runBacktest();
 
       const market = getMarketStatus(now);
-      if (!market.open) {
+      if (!market.tradable) {
         status.note = status.backtesting ? 'Marché fermé : Warren s’entraîne sur l’historique.' : 'Marché fermé : Warren révise ses leçons et attend l’ouverture.';
         return;
       }
 
+      const extended = market.session !== 'regular';
+      status.session = market.session;
+      shadowManage(now);
       const mins = nyMinutes(now);
       const fx = currentFx();
       const equity = totalEquityOf(account.portfolio, fx);
@@ -721,10 +1002,10 @@ export function startBot(ctx) {
         return;
       }
       if (macro.imminent || status.halted) return;
-      if (mins < 575 || mins > 945) return; // pas dans les 5 premières minutes ni les 15 dernières
+      if (!extended && (mins < 575 || mins > 945)) return; // séance régulière : ni les 5 premières minutes ni les 15 dernières
 
       const queue = new Set();
-      for (let k = 0; k < 5; k++) queue.add(universe[rrAll++ % universe.length]);
+      for (let k = 0; k < 25; k++) queue.add(universe[rrAll++ % universe.length]);
       if (scalpList.length) for (let k = 0; k < 2; k++) queue.add(scalpList[rrScalp++ % scalpList.length]);
       for (const s of held) queue.delete(s);
 
@@ -734,6 +1015,8 @@ export function startBot(ctx) {
         if (account.portfolio.positions.length >= MAX_POSITIONS) break;
         const quote = quoteCache.get(symbol);
         if (!quote || now - quote.at > 180_000) continue;
+        // Hors séance régulière, on n'agit que sur un dernier échange de moins de 15 minutes (sinon le prix est périmé).
+        if (extended && !(quote.time && now - Date.parse(quote.time) < 15 * 60_000)) continue;
         if ((brain.cooldown[symbol] ?? 0) > now) continue;
 
         let c;
@@ -742,8 +1025,10 @@ export function startBot(ctx) {
         } catch {
           continue;
         }
+        for (const cand of lastCands.get(symbol) ?? []) { if (!cand.earningsSoon || cand.adj >= 0.7) shadowEnter(cand, now); }
         if (!c) continue;
         watch.push({ symbol, strat: c.strat, dir: c.dir, score: round(c.adj, 2) });
+        if (c.adj >= ENTRY_MIN - 0.1) void getFinancials(symbol).catch(() => {}); // charge les fondamentaux pour les prochains tours
         if (c.adj < ENTRY_MIN) continue;
 
         // Résultats proches : Warren décide lui-même. Il ne s'abstient plus, il estime.
@@ -771,13 +1056,17 @@ export function startBot(ctx) {
         let leverage = 1;
         if (c.adj >= 0.8 && regime.maxLeverage >= 2 && macro.bias * c.dir > -0.5) leverage = 2;
         if (c.adj >= 1.0 && regime.maxLeverage >= 3 && drawdown < 0.03 && brain.strat[c.strat].live.ewma >= 0) leverage = 3;
+        if (c.strat === 'scalp' && extended) continue; // pas de scalp quand la liquidité est réduite
         if (c.strat === 'scalp') leverage = Math.min(leverage, 2);
-        if (mins >= 900) leverage = 1;
+        if (mins >= 900 || extended) leverage = 1; // pas de levier en fin de séance ni hors séance régulière
         if (earningsPlay) leverage = 1;
 
-        const entry = c.price * (c.dir > 0 ? 1.0005 : 0.9995);
+        // Prix d'entrée = vrai carnet (ask pour acheter, bid pour vendre) quand il est récent ; sinon prix + 0,05 %.
+        const rq = quoteCache.get(symbol);
+        const bookOk = rq?.quoteTime && now - rq.quoteTime < 120_000 && rq.bid > 0 && rq.ask >= rq.bid;
+        const entry = c.dir > 0 ? (bookOk ? rq.ask : c.price * 1.0005) : bookOk ? rq.bid : c.price * 0.9995;
         const riskPx = c.stopATR * c.atr;
-        const riskEUR = equity * BASE_RISK * riskMult * clamp(brain.strat[c.strat].w, 0.5, 1.5) * (earningsPlay ? 0.6 : 1) * (c.adj >= 1 ? 1.4 : 1);
+        const riskEUR = equity * BASE_RISK * riskMult * (extended ? 0.5 : 1) * clamp(brain.strat[c.strat].w, 0.5, 1.5) * (earningsPlay ? 0.6 : 1) * (c.adj >= 1 ? 1.4 : 1);
         const openRisk = Object.values(brain.open).reduce((a, x) => a + (x.riskEUR ?? 0), 0);
         if (openRisk + riskEUR > equity * MAX_OPEN_RISK) continue;
 
@@ -808,7 +1097,23 @@ export function startBot(ctx) {
 
   setInterval(() => void cycle(), CYCLE_MS).unref();
   setTimeout(() => void cycle(), 20_000).unref();
-  setTimeout(() => void runBacktest(), 45_000).unref();
+
+  // Entraînement permanent : marché ouvert ou fermé, sans intervention. Chaque tour explore de nouveaux réglages
+  // (aléatoires autour du champion + tirages globaux) sur un nouvel échantillon de valeurs ; rien n'est promu
+  // sans meilleure performance sur des données de validation jamais vues.
+  const TRAIN_PAUSE_MS = Number(process.env.WARREN_TRAIN_PAUSE_MS) || 20_000;
+  (async function trainLoop() {
+    await new Promise((r) => setTimeout(r, 20_000));
+    // On attend la réserve quotidienne (chargée d'un coup) : sinon l'entraînement irait chercher chaque valeur une à une.
+    for (let waited = 0; ctx.dailyReady && !ctx.dailyReady() && waited < 300_000; waited += 5000) await new Promise((r) => setTimeout(r, 5000));
+    for (;;) {
+      const before = brain.trained;
+      if (!isPrimary()) { await new Promise((r) => setTimeout(r, 15_000)); continue; }
+      await runBacktest();
+      const failed = brain.trained === before;
+      await new Promise((r) => setTimeout(r, failed ? 120_000 : TRAIN_PAUSE_MS));
+    }
+  })().catch((e) => tech('error', `Boucle d’entraînement arrêtée : ${e.message}`));
 
   const initialCapital = 100_000;
 
@@ -826,6 +1131,11 @@ export function startBot(ctx) {
     };
     return { day: r(86400_000), week: r(7 * 86400_000), month: r(30 * 86400_000), year: r(365 * 86400_000), total: round((equity / initialCapital - 1) * 100, 2) };
   }
+
+  const globalOosNow = () => {
+    const xs = [...SWING_STRATEGIES, 'scalp'].map((x) => brain.strat[x].bt?.oos).filter((v) => Number.isFinite(v));
+    return xs.length ? round(xs.reduce((a, b) => a + b, 0) / xs.length, 3) : null;
+  };
 
   function capitalStats() {
     const fx = currentFx();
@@ -848,7 +1158,21 @@ export function startBot(ctx) {
       returns: periodReturns(equity),
       drawdown: brain.peak ? round((1 - equity / brain.peak) * 100, 1) : 0,
       maxDrawdown: round(maxDrawdownOf(brain.equityLog ?? []) * 100, 1),
+      benchmark: benchmarkVsSpy(equity),
     };
+  }
+
+  /** Warren contre le S&P 500 (SPY, dividendes non inclus) depuis le début de l'enregistrement. Aucune promesse : on mesure. */
+  function benchmarkVsSpy(equity) {
+    const l = (brain.equityLog ?? []).filter((p) => p.b > 0);
+    const spy = quoteCache.get('SPY')?.price;
+    if (!l.length || !(spy > 0)) return null;
+    const first = l[0];
+    const days = Math.max(0, (Date.now() - first.t) / 86400_000);
+    const w = (equity / first.e - 1) * 100;
+    const b = (spy / first.b - 1) * 100;
+    const annual = (pct) => (days >= 30 ? round((((1 + pct / 100) ** (365 / days)) - 1) * 100, 1) : null);
+    return { since: first.t, days: round(days, 1), warrenPct: round(w, 2), spyPct: round(b, 2), alphaPct: round(w - b, 2), warrenAnnual: annual(w), spyAnnual: annual(b), goalAnnual: 10 };
   }
 
   function maxDrawdownOf(l) {
@@ -953,10 +1277,20 @@ export function startBot(ctx) {
           costs: DEFAULT_COST_BPS,
           errors: (brain.tech ?? []).filter((x) => x.level === 'error').length,
         },
+        shadow: shadowView(),
         brain: {
           generation: brain.generation,
           trained: brain.trained,
           simCount: brain.simCount ?? 0,
+          genomesTested: brain.genomesTested ?? 0,
+          sizing: brain.sizing ?? null,
+          fundamentals: [...fundView.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 40).map(([symbol, v]) => ({ symbol, ...v })),
+          library: (brain.hof ?? []).slice(0, 25).map((h) => ({ text: describeGenome(h.g), score: h.score, ok: h.ok, runs: h.runs, stats: h.stats, crisisScore: h.crisisScore ?? null, robust: h.robust ?? null, crisis: h.crisis ?? null })),
+          crisis: brain.crisis ?? null,
+          crisisWindows: WINDOWS.map((w) => ({ id: w.id, label: w.label, kind: w.kind })),
+          longHistory: { symbols: longStatus.symbols, wanted: longStatus.wanted, firstYear: longStatus.firstYear, failed: longStatus.failed.length, running: longStatus.running },
+          mcCount: brain.mcCount ?? 0,
+          runSeconds: Math.round(brain.runSeconds ?? 0),
           lastBacktest: brain.lastBacktest,
           backtesting: status.backtesting,
           backtest: brain.backtest,

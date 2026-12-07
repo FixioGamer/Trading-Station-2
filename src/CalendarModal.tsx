@@ -31,7 +31,15 @@ type Earning = {
 type CapitalStats = {
   initial: number; equity: number; cash: number; positionsValue: number; exposurePct: number; unrealized: number; realized: number;
   gains: number; losses: number; drawdown: number; maxDrawdown: number;
+  benchmark?: { since: number; days: number; warrenPct: number; spyPct: number; alphaPct: number; warrenAnnual: number | null; spyAnnual: number | null; goalAnnual: number } | null;
   returns: { day: number | null; week: number | null; month: number | null; year: number | null; total: number };
+};
+
+type CrisisRow = { id: string; label: string; kind: string; n: number; r: number | null; win: number | null };
+type FundRow = {
+  symbol: string; at: number; value: number; why: string[]; source: string | null; price: number;
+  ratios: { pe: number | null; ps: number | null; peg: number | null; netMargin: number | null; roe: number | null; debtToEquity: number | null } | null;
+  estimates: { years: { year: number; revenue: number | null; eps: number | null }[]; last: { date: string; epsActual: number | null; epsEstimate: number | null } | null; reco: { strongBuy: number; buy: number; hold: number; sell: number; strongSell: number } | null } | null;
 };
 
 type BotView = {
@@ -55,6 +63,7 @@ type BotView = {
     errors: number;
   };
   stats?: CapitalStats;
+  shadow?: { id: string; label: string; status: string; equity: number; returnPct: number; trades: number; open: number; winRate: number | null; profitFactor: number | null; avgR: number | null; maxDD: number }[];
   public?: boolean;
   initialCapital?: number;
   returnPct?: number;
@@ -67,6 +76,15 @@ type BotView = {
     generation: number;
     trained: number;
     simCount?: number;
+    genomesTested?: number;
+    library?: { text: string; score: number; ok: number; runs: number; stats?: { a: number; b: number; n: number; sym: number; stress?: number | null }; crisisScore: number | null; robust: boolean | null; crisis: CrisisRow[] | null }[];
+    sizing?: ({ n?: number } & Record<string, { p5: number; p50: number; p95: number; probDD12: number; probDD25: number } | number>) | null;
+    crisis?: Record<string, CrisisRow[]> | null;
+    crisisWindows?: { id: string; label: string; kind: string }[];
+    longHistory?: { symbols: number; wanted: number; firstYear: number | null; failed: number; running: boolean };
+    fundamentals?: FundRow[];
+    mcCount?: number;
+    runSeconds?: number;
     lastBacktest: number;
     backtesting: boolean;
     backtest: { samples: number; symbols: number; sims?: number } | null;
@@ -188,7 +206,6 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
   const [bot, setBot] = useState<BotView | null>(null);
   const [impactMin, setImpactMin] = useState<'all' | 'medium' | 'high'>('all');
   const [currency, setCurrency] = useState('ALL');
-  const [range, setRange] = useState<'3w' | 'prev' | 'cur' | 'next' | '3d'>('cur');
   const [query, setQuery] = useState('');
   const [now, setNow] = useState(Date.now());
 
@@ -274,9 +291,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
       if (currency !== 'ALL' && areaOf(e) !== currency) return false;
       if (q && !`${e.title} ${e.currency} ${COUNTRY_NAME[areaOf(e)] ?? ''}`.toLowerCase().includes(q)) return false;
       const w = weekOffset(e.time, monKey);
-      if (range === '3d') return e.time <= now && e.time >= now - 3 * 86_400_000;
-      if (range === '3w') return w >= -1 && w <= 1;
-      return w === (range === 'prev' ? -1 : range === 'next' ? 1 : 0);
+      return w >= -1 && w <= 1; // toujours les 3 semaines : précédente, en cours, suivante
     });
     const map = new Map<string, EcoEvent[]>();
     for (const e of list) {
@@ -284,7 +299,14 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
       map.set(k, [...(map.get(k) ?? []), e]);
     }
     return [...map.entries()];
-  }, [events, impactMin, currency, range, query, now]);
+  }, [events, impactMin, currency, query, now]);
+
+  // À l'ouverture, la liste se place sur aujourd'hui (les jours passés restent visibles au-dessus).
+  useEffect(() => {
+    if (!events) return;
+    const t = window.setTimeout(() => document.getElementById('cal-today-anchor')?.scrollIntoView({ block: 'start' }), 120);
+    return () => window.clearTimeout(t);
+  }, [events === null]);
 
   const nextId = useMemo(() => {
     const e = (events ?? []).find((item) => item.time > now && item.impact === 'high');
@@ -327,22 +349,6 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
 
           {tab === 'calendrier' && (
             <>
-              <div className="segmented cal-range" role="group" aria-label="Période du calendrier">
-                {(
-                  [
-                    ['prev', 'Semaine précédente'],
-                    ['cur', 'Cette semaine'],
-                    ['next', 'Semaine suivante'],
-                    ['3w', '3 semaines'],
-                    ['3d', '3 derniers jours'],
-                  ] as ['prev' | 'cur' | 'next' | '3w' | '3d', string][]
-                ).map(([id, label]) => (
-                  <button type="button" key={id} className={range === id ? 'on' : ''} onClick={() => setRange(id)}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-
               <div className="cal-filters">
                 <input className="input" type="search" placeholder="Rechercher (ex. Payrolls, CPI, PMI…)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Recherche" />
                 <select className="input" value={impactMin} onChange={(e) => setImpactMin(e.target.value as 'all' | 'medium' | 'high')} aria-label="Importance">
@@ -363,7 +369,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
               {events && days.length === 0 && <div className="empty">Aucune publication pour ce filtre.</div>}
 
               {days.map(([key, list]) => (
-                <div className="cal-day" key={key}>
+                <div className="cal-day" key={key} id={key === todayKey ? 'cal-today-anchor' : undefined}>
                   <h3>
                     {dayFmt.format(new Date(list[0].time))}
                     {key === todayKey && <span className="cal-today">Aujourd’hui</span>}
@@ -512,7 +518,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                       <h3>Centre de contrôle (administrateur)</h3>
                       <div className="admin-bar">
                         <span className={`st-pill ${bot.admin.paused ? 'st-suspendue' : 'st-validée'}`}>{bot.admin.paused ? 'Suspendu' : 'Actif'}</span>
-                        <span className="muted">Version {bot.admin.version} · {bot.admin.errors} erreur(s) technique(s) · {bot.universe.length} actifs surveillés</span>
+                        <span className="muted">{(bot.brain?.simCount ?? 0).toLocaleString('fr-FR')} simulations de trades · {(bot.brain?.mcCount ?? 0).toLocaleString('fr-FR')} trajectoires Monte-Carlo · {bot.brain?.trained ?? 0} entraînements · Version {bot.admin.version} · {bot.admin.errors} erreur(s) technique(s) · {bot.universe.length} actifs surveillés</span>
                         <button type="button" className="btn btn-sm" onClick={() => void adminCall('pause', { paused: !bot.admin?.paused })}>
                           {bot.admin.paused ? 'Reprendre Warren' : 'Suspendre Warren'}
                         </button>
@@ -521,6 +527,14 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                         </button>
                       </div>
 
+                      {bot.admin.stats.benchmark && (
+                        <p className="brain-note">
+                          Depuis {Math.round(bot.admin.stats.benchmark.days)} jour(s) : Warren {pctOrDash(bot.admin.stats.benchmark.warrenPct)} contre S&amp;P 500 (SPY) {pctOrDash(bot.admin.stats.benchmark.spyPct)}, écart {pctOrDash(bot.admin.stats.benchmark.alphaPct)}.
+                          {bot.admin.stats.benchmark.warrenAnnual !== null
+                            ? ` Annualisé : Warren ${pctOrDash(bot.admin.stats.benchmark.warrenAnnual)} contre ${pctOrDash(bot.admin.stats.benchmark.spyAnnual)} (objectif : plus de ${bot.admin.stats.benchmark.goalAnnual} % par an et battre l’indice).`
+                            : ' L’annualisation n’a de sens qu’après 30 jours.'}
+                        </p>
+                      )}
                       <div className="admin-grid">
                         {([
                           ['Capital initial', eur.format(bot.admin.stats.initial)],
@@ -545,6 +559,138 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                           </div>
                         ))}
                       </div>
+
+                      {bot.shadow && (
+                        <>
+                          <h4>Portefeuilles virtuels par stratégie (100 000 chacun)</h4>
+                          <div className="shadow-table">
+                            <div className="shadow-row shadow-head">
+                              <span>Stratégie</span><span>Capital</span><span>Rend.</span><span>Trades</span><span>Gain %</span><span>PF</span><span>R moy.</span><span>Repli</span>
+                            </div>
+                            {bot.shadow.map((x) => (
+                              <div className="shadow-row" key={x.id}>
+                                <span>{x.label}<small className={`st-pill st-${x.status}`}>{x.status}</small></span>
+                                <span>{eur.format(x.equity)}</span>
+                                <span className={x.returnPct >= 0 ? 'up' : 'down'}>{pctOrDash(x.returnPct)}</span>
+                                <span>{x.trades}{x.open ? ` (+${x.open})` : ''}</span>
+                                <span>{x.winRate ?? '—'}</span>
+                                <span>{x.profitFactor ?? '—'}</span>
+                                <span>{x.avgR ?? '—'}</span>
+                                <span>{x.maxDD} %</span>
+                              </div>
+                            ))}
+                          </div>
+                          <p className="muted brain-note">Chaque stratégie trade seule, avec son propre capital, sur les mêmes cours que Warren. Frais inclus. Seuls les trades réellement clôturés comptent ; une stratégie suspendue n’ouvre plus de position.</p>
+                        </>
+                      )}
+
+                      {bot.brain && (
+                        <>
+                          <h4>Bibliothèque de stratégies</h4>
+                          <p className="muted brain-note">
+                            {(bot.brain.genomesTested ?? 0).toLocaleString('fr-FR')} combinaisons de conditions testées. Une combinaison n’entre ici qu’après avoir réussi l’entraînement, deux périodes de validation inédites et un second échantillon de valeurs ; « conf. » compte les re-tests réussis. Rendements en R par trade (1 R = le risque pris).
+                          </p>
+                          {(bot.brain.library ?? []).length === 0 && <div className="empty">Aucune combinaison validée pour l’instant : la recherche continue.</div>}
+                          <div className="shadow-table lib-table">
+                            {(bot.brain.library ?? []).map((h, i) => (
+                              <div className="lib-row" key={i}>
+                                <div className="lib-text">{h.text}</div>
+                                <div className="lib-meta">
+                                  <span>validation {h.stats ? `${h.stats.a} / ${h.stats.b} R` : '—'}</span>
+                                  <span>conf. {h.ok}/{h.runs}</span>
+                                  <span>{h.stats ? `${Math.round(h.stats.sym * 100)} % des valeurs positives` : ''}</span>
+                                  <span className={h.crisisScore == null ? '' : h.crisisScore >= 0 ? 'up' : 'down'}>crises : {h.crisisScore == null ? 'non testé' : `${h.crisisScore >= 0 ? '+' : ''}${h.crisisScore} R`}{h.robust ? ' · robuste' : ''}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+
+                      {bot.brain?.crisis && (
+                        <>
+                          <h4>Tests de crise (historique long{bot.brain.longHistory?.firstYear ? ` depuis ${bot.brain.longHistory.firstYear}` : ''})</h4>
+                          <div className="shadow-table crisis-table">
+                            <div className="shadow-row shadow-head crisis-row">
+                              <span>Période</span>
+                              {Object.keys(bot.brain.crisis).map((k) => <span key={k}>{bot.brain?.strategies.find((x) => x.id === k)?.label ?? k}</span>)}
+                            </div>
+                            {(bot.brain.crisisWindows ?? []).map((w) => (
+                              <div className="shadow-row crisis-row" key={w.id}>
+                                <span>{w.label}<small className="muted"> · {w.kind}</small></span>
+                                {Object.keys(bot.brain?.crisis ?? {}).map((k) => {
+                                  const c = bot.brain?.crisis?.[k]?.find((x) => x.id === w.id);
+                                  return <span key={k} className={c?.r == null ? '' : c.r >= 0 ? 'up' : 'down'}>{c?.r == null ? '—' : `${c.r >= 0 ? '+' : ''}${c.r}`}<small className="muted"> {c?.n ? `(${c.n})` : ''}</small></span>;
+                                })}
+                              </div>
+                            ))}
+                          </div>
+                          <p className="muted brain-note">Gain moyen en R par trade, avec le nombre de trades entre parenthèses, sur {bot.brain.longHistory?.symbols ?? 0} valeurs et ETF (indices, secteurs, or, énergie, grandes entreprises). Frais inclus. Un chiffre négatif en période de crise montre où la stratégie casse : c’est ce que Warren doit apprendre à éviter.</p>
+                        </>
+                      )}
+                      {bot.brain?.longHistory && !bot.brain.crisis && (
+                        <p className="muted brain-note">Historique long : {bot.brain.longHistory.running ? 'téléchargement en cours…' : `${bot.brain.longHistory.symbols}/${bot.brain.longHistory.wanted} valeurs chargées${bot.brain.longHistory.failed ? `, ${bot.brain.longHistory.failed} indisponible(s)` : ''}`}. Les tests de crise s’affichent dès qu’il est chargé.</p>
+                      )}
+
+                      {bot.brain?.sizing && (
+                        <>
+                          <h4>Taille de position (bibliothèque confirmée, 60 trades)</h4>
+                          <div className="shadow-table">
+                            <div className="shadow-row shadow-head">
+                              <span>Risque par trade</span><span>Cas défavorable</span><span>Cas médian</span><span>Cas favorable</span><span>Repli &gt; 12 %</span><span>Repli &gt; 25 %</span>
+                            </div>
+                            {['0.005', '0.01', '0.02', '0.03'].map((k) => {
+                              const m = (bot.brain?.sizing as Record<string, unknown>)?.[k] as { p5: number; p50: number; p95: number; probDD12: number; probDD25: number } | undefined;
+                              if (!m) return null;
+                              return (
+                                <div className="shadow-row" key={k}>
+                                  <span>{Number(k) * 100} %</span>
+                                  <span className={m.p5 >= 1 ? 'up' : 'down'}>×{m.p5}</span>
+                                  <span className={m.p50 >= 1 ? 'up' : 'down'}>×{m.p50}</span>
+                                  <span className="up">×{m.p95}</span>
+                                  <span>{Math.round(m.probDD12 * 100)} %</span>
+                                  <span>{Math.round(m.probDD25 * 100)} %</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <p className="muted brain-note">Simulation Monte-Carlo sur les trades de validation : capital final en multiple du capital de départ (×1,10 = +10 %). Plus le risque par trade augmente, plus le gain potentiel et la probabilité de gros repli augmentent ensemble.</p>
+                        </>
+                      )}
+
+                      {bot.brain?.fundamentals && bot.brain.fundamentals.length > 0 && (
+                        <>
+                          <h4>Analyse fondamentale (dernières valeurs étudiées)</h4>
+                          <div className="shadow-table fund-table">
+                            {bot.brain.fundamentals.map((f) => {
+                              const nx = f.estimates?.years.find((y) => y.year === new Date().getFullYear() + 1) ?? f.estimates?.years[f.estimates.years.length - 1];
+                              const rc = f.estimates?.reco;
+                              return (
+                                <div className="fund-row" key={f.symbol}>
+                                  <div className="fund-head">
+                                    <b>{f.symbol}</b>
+                                    <span className={f.value >= 0 ? 'up' : 'down'}>note fondamentale {f.value >= 0 ? '+' : ''}{f.value}</span>
+                                    <span className="muted">{ago(f.at, now)}{f.source ? ` · ${f.source}` : ''}</span>
+                                  </div>
+                                  <div className="lib-meta">
+                                    {f.ratios?.pe != null && <span>PER {f.ratios.pe.toFixed(1)}</span>}
+                                    {nx?.eps != null && f.price > 0 && <span>PER prév. {nx.year} : {(f.price / nx.eps).toFixed(1)}</span>}
+                                    {f.ratios?.peg != null && <span>PEG {f.ratios.peg.toFixed(1)}</span>}
+                                    {f.ratios?.netMargin != null && <span>marge nette {f.ratios.netMargin.toFixed(1)} %</span>}
+                                    {f.ratios?.roe != null && <span>ROE {f.ratios.roe.toFixed(1)} %</span>}
+                                    {nx?.eps != null && <span>BPA attendu {nx.year} : {nx.eps.toFixed(2)} $</span>}
+                                    {nx?.revenue != null && <span>CA attendu {nx.year} : {(nx.revenue / 1e9).toFixed(1)} Md$</span>}
+                                    {f.estimates?.last?.epsActual != null && <span>dernier BPA {f.estimates.last.epsActual} (attendu {f.estimates.last.epsEstimate ?? '—'})</span>}
+                                    {rc && <span>analystes : {rc.strongBuy + rc.buy} achat / {rc.hold} neutre / {rc.sell + rc.strongSell} vente</span>}
+                                  </div>
+                                  <div className="muted fund-why">{f.why.join(' · ')}</div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <p className="muted brain-note">Ces notes pèsent dans les décisions de Warren : de bons chiffres appuient un achat et pénalisent une vente à découvert, et inversement. Sans clé FMP ou Finnhub dans le .env, les estimations restent vides.</p>
+                        </>
+                      )}
 
                       <h4>Versions de Warren</h4>
                       {bot.admin.versions.map((v) => (
@@ -599,7 +745,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                         {bot.brain.backtesting
                           ? 'Entraînement en cours sur l’historique…'
                           : bot.brain.backtest
-                            ? `Entraînement n°${bot.brain.trained} ${ago(bot.brain.lastBacktest, now)} : ${bot.brain.backtest.samples.toLocaleString('fr-FR')} bougies rejouées sur ${bot.brain.backtest.symbols} valeurs · ${(bot.brain.simCount ?? 0).toLocaleString('fr-FR')} simulations au total.`
+                            ? `Entraînement n°${bot.brain.trained} ${ago(bot.brain.lastBacktest, now)} : ${bot.brain.backtest.samples.toLocaleString('fr-FR')} bougies rejouées sur ${bot.brain.backtest.symbols} valeurs · ${(bot.brain.simCount ?? 0).toLocaleString('fr-FR')} simulations de trades + ${(bot.brain.mcCount ?? 0).toLocaleString('fr-FR')} trajectoires Monte-Carlo au total (entraînement permanent, sans intervention).`
                             : 'Premier entraînement en préparation.'}{' '}
                         Warren travaille sur le serveur : il continue même quand tu es déconnecté. Il peut acheter, vendre à découvert, scalper sur 5 min, avec un levier de 1 à 3.
                         {bot.regime && <> Levier maximal autorisé maintenant : ×{bot.regime.maxLeverage}{bot.regime.volatile ? ' (marché volatil)' : ''}.</>}

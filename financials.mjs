@@ -269,6 +269,41 @@ async function finnhubRatios(symbol) {
   };
 }
 
+
+/* ----- Estimations des analystes, dernières publications, recommandations ----- */
+
+async function fmpEstimates(symbol) {
+  const key = process.env.FMP_API_KEY;
+  const [est, earn] = await Promise.all([
+    getJson(`https://financialmodelingprep.com/stable/analyst-estimates?symbol=${encodeURIComponent(symbol)}&period=annual&page=0&limit=8&apikey=${key}`).catch(() => null),
+    getJson(`https://financialmodelingprep.com/stable/earnings?symbol=${encodeURIComponent(symbol)}&limit=8&apikey=${key}`).catch(() => null),
+  ]);
+  const thisYear = new Date().getUTCFullYear();
+  const years = (Array.isArray(est) ? est : [])
+    .map((r) => ({ year: Number(String(r.date).slice(0, 4)), revenue: num(r.revenueAvg), eps: num(r.epsAvg), netIncome: num(r.netIncomeAvg), ebitda: num(r.ebitdaAvg), analysts: num(r.numAnalystsEps ?? r.numberAnalystEstimatedEps) }))
+    .filter((r) => r.year >= thisYear - 1 && r.year <= thisYear + 3)
+    .sort((a, b) => a.year - b.year);
+  const results = (Array.isArray(earn) ? earn : [])
+    .filter((r) => num(r.epsActual) !== null)
+    .map((r) => ({ date: String(r.date), epsActual: num(r.epsActual), epsEstimate: num(r.epsEstimated), revenueActual: num(r.revenueActual), revenueEstimate: num(r.revenueEstimated) }))
+    .slice(0, 6);
+  if (!years.length && !results.length) throw new Error('aucune donnée');
+  return { years, results };
+}
+
+async function finnhubEstimates(symbol) {
+  const key = process.env.FINNHUB_API_KEY;
+  const [earn, rec] = await Promise.all([
+    getJson(`https://finnhub.io/api/v1/stock/earnings?symbol=${encodeURIComponent(symbol)}&limit=6&token=${key}`).catch(() => null),
+    getJson(`https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(symbol)}&token=${key}`).catch(() => null),
+  ]);
+  const results = (Array.isArray(earn) ? earn : []).filter((r) => num(r.actual) !== null).map((r) => ({ date: String(r.period), epsActual: num(r.actual), epsEstimate: num(r.estimate), revenueActual: null, revenueEstimate: null }));
+  const r0 = Array.isArray(rec) ? rec[0] : null;
+  const reco = r0 ? { strongBuy: r0.strongBuy ?? 0, buy: r0.buy ?? 0, hold: r0.hold ?? 0, sell: r0.sell ?? 0, strongSell: r0.strongSell ?? 0, period: r0.period } : null;
+  if (!results.length && !reco) throw new Error('aucune donnée');
+  return { years: [], results, reco };
+}
+
 /* ----- orchestration avec bascule ----- */
 
 async function tryChain(steps) {
@@ -292,11 +327,14 @@ const cache = new Map();
 const inflight = new Map();
 
 async function build(symbol) {
-  const [annual, quarterly, ratios] = await Promise.all([
+  const [annual, quarterly, ratios, estimates, finnEst] = await Promise.all([
     tryChain([['fmp', () => fmpStatements(symbol, 'annual')], ['alphavantage', () => avStatements(symbol, 'annual')], ['finnhub', () => finnhubStatements(symbol)]]),
     tryChain([['fmp', () => fmpStatements(symbol, 'quarter')], ['alphavantage', () => avStatements(symbol, 'quarter')]]),
     tryChain([['fmp', () => fmpRatios(symbol)], ['finnhub', () => finnhubRatios(symbol)]]),
+    tryChain([['fmp', () => fmpEstimates(symbol)]]),
+    tryChain([['finnhub', () => finnhubEstimates(symbol)]]),
   ]);
+  const est = estimates.value || finnEst.value ? { years: estimates.value?.years ?? [], results: estimates.value?.results?.length ? estimates.value.results : finnEst.value?.results ?? [], reco: finnEst.value?.reco ?? null } : null;
 
   const configured = Object.values(providers).some((p) => process.env[p.key]);
 
@@ -308,12 +346,29 @@ async function build(symbol) {
     annual: annual.value,
     quarterly: quarterly.value,
     ratios: ratios.value,
+    estimates: est,
     message: !configured
       ? 'Aucune clé de données financières : ajoute FMP_API_KEY (ou FINNHUB_API_KEY / ALPHAVANTAGE_API_KEY) dans le .env.'
       : !(annual.value || quarterly.value || ratios.value)
         ? 'Données financières indisponibles pour cette valeur (limite atteinte ou valeur non couverte).'
         : '',
   };
+}
+
+/** Fiche financière pour les autres modules (Warren, indice 0–100). Quota protégé : au plus N récupérations par heure. */
+const budget = { slot: 0, n: 0 };
+export async function getFinancials(symbol, { allowFetch = true } = {}) {
+  const hit = cache.get(symbol);
+  if (hit && Date.now() - hit.at < TTL_MS) return hit.body;
+  if (!allowFetch) return null;
+  const slot = Math.floor(Date.now() / 3600_000);
+  if (budget.slot !== slot) { budget.slot = slot; budget.n = 0; }
+  if (budget.n >= (Number(process.env.FUNDAMENTALS_PER_HOUR) || 40)) return null;
+  budget.n += 1;
+  if (!inflight.has(symbol)) inflight.set(symbol, build(symbol).finally(() => inflight.delete(symbol)));
+  const body = await inflight.get(symbol);
+  if (body.available) cache.set(symbol, { at: Date.now(), body });
+  return body.available ? body : null;
 }
 
 export function registerFinancials(app, { symbolSet } = {}) {

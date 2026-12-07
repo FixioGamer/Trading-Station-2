@@ -19,7 +19,11 @@
                                 getMarketStatus, currentFx, totalEquityOf, data: bot.data });
    ========================================================= */
 
-import { advise } from './Engine.mjs';
+import { advise } from './engine.mjs';
+import { fullScore, sentimentOf, fundamentalScore, CRYPTO_LINKED } from './scoring.mjs';
+import { getHeadlines } from './extras.mjs';
+import { getFinancials } from './financials.mjs';
+import { warrenDb } from './warrenstore.mjs';
 
 const SIGNAL_LIST = [
   'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'AMD', 'NFLX',
@@ -227,6 +231,7 @@ export function startUserBots(app, auth, ctx) {
 
   let busy = false;
   async function cycle() {
+    if (ctx.isPrimary && !ctx.isPrimary()) return;
     if (busy) return;
     busy = true;
     try {
@@ -287,6 +292,39 @@ export function startUserBots(app, auth, ctx) {
       res.json({ ok: true, ...result, log: account.myBotLog ?? [], lastRun: account.myBotLastRun });
     } catch (error) {
       res.status(502).json({ error: error instanceof Error ? error.message : 'Analyse impossible.' });
+    }
+  });
+
+
+  /* ---------- indice Warren 0–100 (tous indicateurs + actualités + fondamentaux) ---------- */
+
+  const scoreCache = new Map();
+  app.get('/api/score', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const symbol = String(req.query.symbol || '').toUpperCase();
+    if (!symbolSet.has(symbol)) return res.status(400).json({ error: 'Instrument inconnu.' });
+    const hit = scoreCache.get(symbol);
+    if (hit && Date.now() - hit.at < 60_000) return res.json(hit.body);
+    try {
+      const daily = (await data.series(symbol, '1day', 700)).S;
+      let hourly = null;
+      try { hourly = (await data.series(symbol, '1h', 300)).S; } catch { /* intraday absent */ }
+      const [newsItems, finBody, marketItems] = await Promise.all([
+        getHeadlines('symbol', symbol).catch(() => []),
+        getFinancials(symbol).catch(() => null),
+        CRYPTO_LINKED.has(symbol) ? getHeadlines('markets').catch(() => []) : Promise.resolve([]),
+      ]);
+      const news = sentimentOf(newsItems);
+      const crypto = CRYPTO_LINKED.has(symbol) ? sentimentOf(marketItems.filter((i) => /bitcoin|crypto|ethereum|btc\b/i.test(i.title))) : null;
+      const result = fullScore({ daily, hourly, news, fundamentals: fundamentalScore(finBody, { price: daily.close[daily.n - 1] }), crypto });
+      if (!result) return res.status(404).json({ error: 'Historique insuffisant pour noter cette valeur.' });
+      const adv = advise(daily, hourly);
+      const body = { symbol, ...result, price: quoteCache.get(symbol)?.price ?? adv.price, stop: adv.stop, target: adv.target, updatedAt: Date.now() };
+      scoreCache.set(symbol, { at: Date.now(), body });
+      if (!hit || Date.now() - hit.at > 10 * 60_000) void warrenDb.analysis(body);
+      res.json(body);
+    } catch (error) {
+      res.status(502).json({ error: `Note indisponible : ${error.message}` });
     }
   });
 

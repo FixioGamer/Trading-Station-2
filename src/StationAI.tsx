@@ -753,6 +753,75 @@ function CompanyPanel({ symbol, bars }: { symbol: string; bars: Candle[] }) {
    ANALYSTE IA
    ========================================================= */
 
+type WarrenScore = {
+  symbol: string;
+  score: number;
+  label: string;
+  components: { name: string; weight: number; score: number; text: string }[];
+  missing: string[];
+  volatilityPct: number | null;
+  updatedAt: number;
+};
+
+/** Indice Warren de 0 à 100 : 50 = neutre, 0 = pire, 100 = meilleur achat. Calculé côté serveur avec tous les indicateurs. */
+function WarrenIndex({ symbol }: { symbol: string }) {
+  const [data, setData] = useState<WarrenScore | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let stop = false;
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const r = await fetch(`/api/score?symbol=${encodeURIComponent(symbol)}`);
+        const j = (await r.json()) as WarrenScore & { error?: string };
+        if (stop) return;
+        if (!r.ok) setError(j.error ?? 'Note indisponible.');
+        else {
+          setData(j);
+          setError('');
+        }
+      } catch {
+        if (!stop) setError('Note indisponible pour le moment.');
+      }
+      if (!stop) timer = window.setTimeout(load, 90_000);
+    };
+    setData(null);
+    void load();
+    return () => {
+      stop = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [symbol]);
+
+  if (error && !data) return <div className="ai-card muted">{error}</div>;
+  if (!data) return <div className="ai-card muted">Calcul de l’indice Warren…</div>;
+
+  const color = data.score >= 60 ? 'var(--up)' : data.score <= 40 ? 'var(--down)' : 'var(--amber)';
+  return (
+    <div className="ai-card ai-verdict" style={{ borderColor: color }}>
+      <span className="muted">Indice Warren sur {symbol} · 0 = pire, 50 = neutre, 100 = meilleur achat</span>
+      <strong style={{ color }}>{data.score} / 100 · {data.label}</strong>
+      <div className="wi-bar"><i style={{ left: `${data.score}%`, background: color }} /></div>
+      <details>
+        <summary className="muted">{data.components.length} indicateurs pris en compte (détail)</summary>
+        <ul className="ai-signals">
+          {data.components.map((c) => (
+            <li key={c.name}>
+              <b className={c.score >= 60 ? 'pos' : c.score <= 40 ? 'neg' : ''}>{c.score}</b>
+              <div>
+                <strong>{c.name}</strong>
+                <span>{c.text}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {data.missing.length > 0 && <p className="hint">Non pris en compte : {data.missing.join(' · ')}</p>}
+      </details>
+    </div>
+  );
+}
+
 function Gauge({ score, tone }: { score: number; tone: Analysis['tone'] }) {
   return (
     <div className="ai-gauge">
@@ -859,6 +928,7 @@ function AnalystPanel({
 
   return (
     <div className="ai-stack">
+      <WarrenIndex symbol={symbol} />
       <div className="ai-card ai-verdict" style={{ borderColor: tint }}>
         <span className="muted">Verdict sur {symbol} (bougies journalières)</span>
         <strong style={{ color: tint }}>{analysis.verdict}</strong>
@@ -1108,7 +1178,7 @@ function SignalsCard({ session, onDone }: { session: Session | null; onDone: () 
   return (
     <div className="ai-card">
       <h4 className="ai-sub">Conseils du moment</h4>
-      <p className="hint">Signaux calculés par le moteur de Warren (tendance, retour à la moyenne, cassure, momentum). « Appliquer » passe l’ordre avec stop et objectif, taille calculée selon ton risque.</p>
+      <p className="hint">Signaux calculés par le moteur de Warren (tendance, retour à la moyenne, cassure, momentum, volatilité, multi-échelles, quantitative). « Appliquer » passe l’ordre avec stop et objectif, taille calculée selon ton risque.</p>
       {items.length === 0 && <p className="muted">Aucun signal net pour l’instant.</p>}
       {items.map((i) => (
         <div className="signal-row" key={i.symbol}>

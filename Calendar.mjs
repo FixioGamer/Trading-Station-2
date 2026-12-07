@@ -9,6 +9,8 @@
    - Fournit aussi un « biais macro » utilisé par le robot de trading.
    ========================================================= */
 
+import { warrenDb } from './warrenstore.mjs';
+
 const UA = 'Mozilla/5.0 (compatible; TradingStation/1.0)';
 const TTL_MS = 5 * 60_000;
 
@@ -97,9 +99,16 @@ async function getJson(url, timeout = 9000) {
 
 const ymd = (d) => d.toISOString().slice(0, 10);
 
+const dead = new Map(); // source -> timestamp jusqu'auquel on ne réessaie pas (plan payant, 404 durable…)
+const isDead = (k) => (dead.get(k) ?? 0) > Date.now();
+const kill = (k, hours, why) => {
+  if (!isDead(k)) console.warn(`Calendrier : ${k} indisponible (${why}). Prochain essai dans ${hours} h.`);
+  dead.set(k, Date.now() + hours * 3600_000);
+};
+
 async function fromFmp(from, to) {
   const key = process.env.FMP_API_KEY;
-  if (!key) return [];
+  if (!key || isDead('FMP')) return [];
   const data = await getJson(
     `https://financialmodelingprep.com/stable/economic-calendar?from=${from}&to=${to}&apikey=${key}`,
   );
@@ -129,6 +138,7 @@ async function fromFmp(from, to) {
 async function fromFaire() {
   const out = [];
   for (const week of ['lastweek', 'thisweek', 'nextweek']) {
+    if (isDead(`faire:${week}`)) continue;
     try {
       const data = await getJson(`https://nfs.faireconomy.media/ff_calendar_${week}.json`);
       if (!Array.isArray(data)) continue;
@@ -149,8 +159,87 @@ async function fromFaire() {
         });
       }
     } catch (error) {
-      console.warn(`Calendrier ${week} indisponible :`, error.message);
+      kill(`faire:${week}`, /404/.test(error.message) ? 12 : 0.25, error.message);
     }
+  }
+  return out;
+}
+
+/* ---------------------------------------------------------
+   CALENDRIER OFFICIEL DU BLS (emploi, chômage, inflation, salaires) : dates et heures exactes, sans clé.
+   Complète les semaines que la source principale ne fournit pas ; « précédent » / « actuel » viennent des séries BLS / FRED.
+   --------------------------------------------------------- */
+
+function etToUtcMs(y, mo, d, h, mi) {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const parts = Object.fromEntries(fmt.formatToParts(new Date(guess)).map((p) => [p.type, p.value]));
+  const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute));
+  return guess - (asUtc - guess);
+}
+
+const BLS_MAP = [
+  [/employment situation/i, [['Non-Farm Employment Change', 'high'], ['Unemployment Rate', 'high'], ['Average Hourly Earnings m/m', 'medium']]],
+  [/consumer price index/i, [['CPI m/m', 'high'], ['Core CPI m/m', 'high'], ['CPI y/y', 'high']]],
+  [/producer price index/i, [['PPI m/m', 'medium'], ['Core PPI m/m', 'medium']]],
+  [/job openings/i, [['JOLTS Job Openings', 'medium']]],
+  [/employment cost index/i, [['Employment Cost Index q/q', 'medium']]],
+  [/import and export price|import prices/i, [['Import Prices m/m', 'low']]],
+  [/productivity and costs/i, [['Prelim Nonfarm Productivity q/q', 'low']]],
+];
+
+let blsIcs = { at: 0, events: [] };
+async function fromBlsSchedule(now) {
+  if (isDead('BLS-ICS')) return blsIcs.events;
+  if (now - blsIcs.at < 12 * 3600_000 && blsIcs.events.length) return blsIcs.events;
+  try {
+    const response = await fetch('https://www.bls.gov/schedule/news_release/bls.ics', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Meridian/1.0; contact: admin@localhost)', Accept: 'text/calendar,*/*' },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const text = (await response.text()).replace(/\r?\n[ \t]/g, '');
+    const out = [];
+    for (const block of text.split('BEGIN:VEVENT').slice(1)) {
+      const summary = block.match(/SUMMARY[^:]*:(.*)/)?.[1]?.trim() ?? '';
+      const dt = block.match(/DTSTART([^:]*):(\d{8})(?:T(\d{6}))?(Z?)/);
+      if (!summary || !dt) continue;
+      const rule = BLS_MAP.find(([re]) => re.test(summary));
+      if (!rule) continue;
+      const [y, mo, d] = [Number(dt[2].slice(0, 4)), Number(dt[2].slice(4, 6)), Number(dt[2].slice(6, 8))];
+      const [h, mi] = dt[3] ? [Number(dt[3].slice(0, 2)), Number(dt[3].slice(2, 4))] : [8, 30];
+      const t = dt[4] === 'Z' ? Date.UTC(y, mo - 1, d, h, mi) : etToUtcMs(y, mo, d, h, mi);
+      if (t < now - 20 * 86400_000 || t > now + 21 * 86400_000) continue;
+      for (const [title, impact] of rule[1]) {
+        out.push({ id: `bls|${t}|${title}`, time: t, currency: 'USD', country: 'US', title, raw: title, impact, previous: null, forecast: null, actual: null, officialSchedule: true });
+      }
+    }
+    blsIcs = { at: now, events: out };
+    if (!out.length) kill('BLS-ICS', 6, 'aucun événement lisible');
+    return out;
+  } catch (error) {
+    kill('BLS-ICS', /40[34]/.test(error.message) ? 12 : 1, error.message);
+    return blsIcs.events;
+  }
+}
+
+/** Famille d'indicateur, pour ne pas afficher deux fois la même publication venant de deux sources. */
+function familyOf(e) {
+  const t = e.raw.toLowerCase();
+  const day = new Date(e.time).toISOString().slice(0, 10);
+  const fam = /adp/.test(t) ? 'adp' : /non-?farm.*(payroll|employment)/.test(t) ? 'nfp' : /^unemployment rate/.test(t) ? 'unemp' : /core cpi/.test(t) ? `corecpi${/y\/y/.test(t) ? 'y' : 'm'}` : /\bcpi\b/.test(t) ? `cpi${/y\/y/.test(t) ? 'y' : 'm'}` : /core ppi/.test(t) ? 'coreppi' : /\bppi\b/.test(t) ? 'ppi' : /average hourly/.test(t) ? 'ahe' : /jolts|job openings/.test(t) ? 'jolts' : /claims/.test(t) ? 'claims' : null;
+  return fam ? `${e.currency}|${fam}|${day}` : null;
+}
+
+function mergeSources(primary, extras) {
+  const seen = new Set(primary.map(familyOf).filter(Boolean));
+  const ids = new Set(primary.map((e) => e.id));
+  const out = [...primary];
+  for (const e of extras) {
+    const f = familyOf(e);
+    if (ids.has(e.id) || (f && seen.has(f))) continue;
+    if (f) seen.add(f);
+    out.push(e);
   }
   return out;
 }
@@ -185,6 +274,42 @@ function recurring(now) {
 
 const fredCache = new Map(); // série -> { at, obs }
 
+/* BLS (Bureau of Labor Statistics) : API publique sans clé (v1, 25 requêtes/jour). Sert de source de secours
+   pour l'emploi, le chômage, l'inflation et les salaires quand FRED_API_KEY n'est pas renseignée. */
+async function blsObs(id) {
+  const k = `bls:${id}`;
+  const hit = fredCache.get(k);
+  if (hit && Date.now() - hit.at < 20 * 60_000) return hit.obs;
+  try {
+    const data = await getJson(`https://api.bls.gov/publicAPI/v1/timeseries/data/${id}`);
+    const rows = data?.Results?.series?.[0]?.data ?? [];
+    const obs = rows
+      .filter((r) => /^M(0[1-9]|1[0-2])$/.test(r.period))
+      .map((r) => ({ date: `${r.year}-${r.period.slice(1)}-01`, value: Number(r.value) }))
+      .filter((o) => Number.isFinite(o.value))
+      .sort((a, b) => (a.date < b.date ? 1 : -1))
+      .slice(0, 16);
+    fredCache.set(k, { at: Date.now(), obs });
+    return obs;
+  } catch (error) {
+    console.warn(`BLS ${id} indisponible :`, error.message);
+    fredCache.set(k, { at: Date.now() - 15 * 60_000, obs: hit?.obs ?? [] }); // nouvel essai dans 5 minutes
+    return hit?.obs ?? [];
+  }
+}
+
+async function seriesObs(rule) {
+  if (process.env.FRED_API_KEY) {
+    const o = await fredObs(rule.series);
+    if (o.length >= 3) return { obs: o, source: 'FRED' };
+  }
+  if (rule.bls) {
+    const o = await blsObs(rule.bls);
+    if (o.length >= 3) return { obs: o, source: 'BLS' };
+  }
+  return { obs: [], source: '' };
+}
+
 async function fredObs(series) {
   const key = process.env.FRED_API_KEY;
   if (!key) return [];
@@ -211,11 +336,12 @@ const monthIndex = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7
 
 /** Règles : série FRED, transformation, et contrôle de fraîcheur de la dernière observation. */
 const FRED_RULES = [
-  { re: /non-?farm.*(payroll|employment)/i, series: 'PAYEMS', kind: 'diffK', monthly: true },
-  { re: /^unemployment rate/i, series: 'UNRATE', kind: 'level%', monthly: true },
+  { re: /non-?farm.*(payroll|employment)/i, notRe: /adp/i, series: 'PAYEMS', bls: 'CES0000000001', kind: 'diffK', monthly: true },
+  { re: /^unemployment rate/i, series: 'UNRATE', bls: 'LNS14000000', kind: 'level%', monthly: true },
   { re: /unemployment claims|jobless claims/i, series: 'ICSA', kind: 'levelK', weekly: true },
-  { re: /core cpi/i, series: 'CPILFESL', kind: 'pct', monthly: true },
-  { re: /\bcpi\b/i, series: 'CPIAUCSL', kind: 'pct', monthly: true },
+  { re: /core cpi/i, series: 'CPILFESL', bls: 'CUSR0000SA0L1E', kind: 'pct', monthly: true },
+  { re: /\bcpi\b/i, series: 'CPIAUCSL', bls: 'CUSR0000SA0', kind: 'pct', monthly: true },
+  { re: /average hourly earnings/i, series: 'CES0500000003', bls: 'CES0500000003', kind: 'pct', monthly: true },
   { re: /retail sales/i, series: 'RSAFS', kind: 'pct', monthly: true, notRe: /core|ex /i },
   { re: /\bgdp\b/i, series: 'A191RL1Q225SBEA', kind: 'level%', quarterly: true },
 ];
@@ -233,8 +359,6 @@ function compute(rule, obs, yoy, at = 0) {
 }
 
 async function fillFromFred(events, now) {
-  if (!process.env.FRED_API_KEY) return events;
-
   for (const e of events) {
     if (e.currency !== 'USD') continue;
     if (e.time > now - 90_000 || now - e.time > 16 * 86400_000) continue;
@@ -243,7 +367,7 @@ async function fillFromFred(events, now) {
     const rule = FRED_RULES.find((r) => r.re.test(e.raw) && !(r.notRe && r.notRe.test(e.raw)));
     if (!rule) continue;
 
-    const obs = await fredObs(rule.series);
+    const { obs, source: obsSource } = await seriesObs(rule);
     if (obs.length < 3) continue;
 
     // L'observation la plus récente doit correspondre à cette publication, sinon FRED n'est pas encore à jour.
@@ -261,11 +385,24 @@ async function fillFromFred(events, now) {
     if (!actual) continue;
 
     e.actual = actual;
-    e.actualSource = 'FRED';
+    e.actualSource = obsSource;
     if (!e.previous) e.previous = compute(rule, obs, yoy, 1);
   }
 
   return events;
+}
+
+/** Événements à venir du calendrier officiel : « précédent » = dernière valeur publiée de la série. */
+async function fillPrevious(events, now) {
+  for (const e of events) {
+    if (e.currency !== 'USD' || e.previous || e.time < now - 90_000) continue;
+    const rule = FRED_RULES.find((r) => r.re.test(e.raw) && !(r.notRe && r.notRe.test(e.raw)));
+    if (!rule || !rule.monthly) continue;
+    const { obs } = await seriesObs(rule);
+    if (obs.length < 3) continue;
+    e.previous = compute(rule, obs, /y\/y/i.test(e.raw), 0);
+    if (e.previous) e.previousSource = 'dernière valeur publiée (BLS / FRED)';
+  }
 }
 
 /** Publication hebdomadaire sans valeur « actuel » : la publication suivante donne le « précédent » = cette valeur. */
@@ -307,7 +444,7 @@ export async function loadCalendar() {
       events = await fromFmp(from, to);
       if (events.length) source = 'Financial Modeling Prep';
     } catch (error) {
-      console.warn('Calendrier FMP indisponible :', error.message);
+      kill('FMP', /40[123]/.test(error.message) ? 12 : 1, error.message);
     }
 
     if (!events.length) {
@@ -315,15 +452,23 @@ export async function loadCalendar() {
       if (events.length) source = 'Faire Economy (précédent et prévision)';
     }
 
+    // Calendrier officiel du BLS + historique déjà enregistré : couvrent les semaines que la source principale ne donne pas.
+    const official = await fromBlsSchedule(now).catch(() => []);
+    const stored = await warrenDb.calendarRange(now - 16 * 86400_000, now + 15 * 86400_000).catch(() => []);
+    if (official.length) source = events.length ? `${source} + calendrier officiel BLS` : 'Calendrier officiel BLS (emploi, inflation) : prévisions indisponibles';
+    events = mergeSources(events, official);
+    events = mergeSources(events, stored);
     if (!events.length) {
       events = recurring(now);
       source = 'Horaires récurrents (chiffres indisponibles)';
     }
 
     await fillFromFred(events, now);
+    await fillPrevious(events, now);
     deduceActuals(events, now);
     events.sort((a, b) => a.time - b.time);
-    cache = { at: Date.now(), events: events.slice(0, 500), source };
+    cache = { at: Date.now(), events: events.slice(0, 700), source, weeks: 3 };
+    void warrenDb.calendar(events.filter((e) => !e.estimated)); // historique + révisions en base
     return cache;
   })().finally(() => {
     inflight = null;

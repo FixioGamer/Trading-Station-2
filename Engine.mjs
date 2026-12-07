@@ -1,3 +1,5 @@
+import { EXTRA_RISK_SECTOR } from './universe.mjs';
+
 /* =========================================================
    MOTEUR DE SIGNAUX (partagé par Warren, les robots des joueurs
    et les conseils affichés sur le site)
@@ -184,7 +186,39 @@ export function buildSeries(candles) {
     vwap[i] = vv > 0 ? pv / vv : close[i];
   }
 
-  return { n, open, time, close, high, low, vol, sma20, sma50, sma200, macdHist, rsi, atr, adx, bbPct, bbWidth, stochK, volRatio, donHigh, donLow, roc20, roc60, vwap };
+  // Séries supplémentaires (toutes calculées avec le passé seul, sans regard vers l'avenir).
+  // Rang de la largeur des bandes de Bollinger sur 120 bougies (0 = très comprimé), OBV, tendances hebdo/mensuelle reconstruites.
+  const bbRank = NaNs(n);
+  for (let i = 120; i < n; i++) {
+    if (!Number.isFinite(bbWidth[i])) continue;
+    let below = 0;
+    let cnt = 0;
+    for (let k = i - 119; k <= i; k++) if (Number.isFinite(bbWidth[k])) { cnt += 1; if (bbWidth[k] <= bbWidth[i]) below += 1; }
+    bbRank[i] = cnt ? below / cnt : NaN;
+  }
+  const obv = NaNs(n);
+  obv[0] = 0;
+  for (let i = 1; i < n; i++) obv[i] = obv[i - 1] + (close[i] > close[i - 1] ? vol[i] : close[i] < close[i - 1] ? -vol[i] : 0);
+  const meanAt = (i, step, count) => {
+    let sum = 0;
+    for (let k = 0; k < count; k++) sum += close[i - k * step];
+    return sum / count;
+  };
+  const wkMean = close.map((_, i) => (i >= 45 ? meanAt(i, 5, 10) : NaN)); // 10 clôtures hebdomadaires
+  const moMean = close.map((_, i) => (i >= 105 ? meanAt(i, 21, 6) : NaN)); // 6 clôtures mensuelles
+  const ret5 = close.map((c, i) => (i >= 5 ? c / close[i - 5] - 1 : NaN));
+  const roc120 = close.map((c, i) => (i >= 120 ? c / close[i - 120] - 1 : NaN));
+  const vol20 = NaNs(n);
+  for (let i = 21; i < n; i++) {
+    let m = 0;
+    for (let k = i - 19; k <= i; k++) m += close[k] / close[k - 1] - 1;
+    m /= 20;
+    let v = 0;
+    for (let k = i - 19; k <= i; k++) v += (close[k] / close[k - 1] - 1 - m) ** 2;
+    vol20[i] = Math.sqrt(v / 19);
+  }
+
+  return { n, open, time, close, high, low, vol, bbRank, obv, wkMean, moMean, ret5, roc120, vol20, sma20, sma50, sma200, macdHist, rsi, atr, adx, bbPct, bbWidth, stochK, volRatio, donHigh, donLow, roc20, roc60, vwap };
 }
 
 /* ---------------------------------------------------------
@@ -264,6 +298,53 @@ export const STRATEGIES = {
     return null;
   },
 
+  /** Volatilité : compression des bandes puis expansion, dans le sens de la cassure et du flux de volume (OBV). */
+  volatility(S, i) {
+    const c = S.close[i];
+    if (!ok(c, S.bbRank[i], S.bbRank[i - 3], S.atr[i], S.donHigh[i], S.donLow[i], S.obv[i - 10])) return null;
+    const squeezed = Math.min(S.bbRank[i - 1], S.bbRank[i - 2], S.bbRank[i - 3]) < 0.2;
+    if (!squeezed || S.bbRank[i] < S.bbRank[i - 1]) return null; // compression puis début d'expansion
+    const obvUp = S.obv[i] > S.obv[i - 10];
+    if (c > S.donHigh[i] || (c > S.sma20[i] && S.volRatio[i] > 1.3 && c > S.close[i - 1])) {
+      if (c <= S.sma20[i]) return null;
+      return { sig: clamp(0.45 + (obvUp ? 0.15 : 0) + (S.volRatio[i] > 1.5 ? 0.1 : 0), 0, 0.9), why: ['compression de volatilité puis expansion', obvUp ? 'flux de volume (OBV) acheteur' : 'OBV neutre', 'dans le sens haussier'], stopATR: 1.6, targetATR: 3.6, hold: 15 };
+    }
+    if (c < S.donLow[i] || (c < S.sma20[i] && S.volRatio[i] > 1.3 && c < S.close[i - 1])) {
+      if (c >= S.sma20[i]) return null;
+      return { sig: -clamp(0.45 + (!obvUp ? 0.15 : 0) + (S.volRatio[i] > 1.5 ? 0.1 : 0), 0, 0.9), why: ['compression de volatilité puis expansion', !obvUp ? 'flux de volume (OBV) vendeur' : 'OBV neutre', 'dans le sens baissier'], stopATR: 1.6, targetATR: 3.6, hold: 15 };
+    }
+    return null;
+  },
+
+  /** Multi-échelles : tendance journalière, hebdomadaire et mensuelle alignées, entrée sur repli dans le sens commun. */
+  mtf(S, i) {
+    const c = S.close[i];
+    if (!ok(c, S.wkMean[i], S.moMean[i], S.sma20[i], S.sma50[i], S.rsi[i], S.atr[i])) return null;
+    const d = S.sma20[i] > S.sma50[i] ? 1 : -1;
+    const w = c > S.wkMean[i] ? 1 : -1;
+    const m = c > S.moMean[i] ? 1 : -1;
+    if (d !== w || w !== m) return null;
+    const dipUp = d > 0 && S.rsi[i] < 52 && S.rsi[i] > 35 && c > S.sma50[i];
+    const dipDn = d < 0 && S.rsi[i] > 48 && S.rsi[i] < 65 && c < S.sma50[i];
+    if (!dipUp && !dipDn) return null;
+    const why = ['journalier, hebdomadaire et mensuel alignés', `repli d'entrée (RSI ${S.rsi[i].toFixed(0)})`];
+    let sig = 0.55 + (S.adx[i] > 20 ? 0.15 : 0);
+    if (S.adx[i] > 20) why.push(`ADX ${S.adx[i].toFixed(0)}`);
+    return { sig: d * clamp(sig, 0, 0.9), why, stopATR: 2, targetATR: 4.5, hold: 25 };
+  },
+
+  /** Quantitative : score composite (momentum 6 mois ajusté de la volatilité + retour à court terme + tendance). */
+  quant(S, i) {
+    const c = S.close[i];
+    if (!ok(c, S.roc120[i], S.ret5[i], S.vol20[i], S.sma200[i], S.atr[i]) || !(S.vol20[i] > 0)) return null;
+    const zMom = S.roc120[i] / (S.vol20[i] * Math.sqrt(120));
+    const zRev = -S.ret5[i] / (S.vol20[i] * Math.sqrt(5));
+    const zTrend = c > S.sma200[i] ? 0.5 : -0.5;
+    const score = 0.5 * clamp(zMom, -2, 2) + 0.25 * clamp(zRev, -2, 2) + 0.25 * zTrend * 2;
+    if (Math.abs(score) < 0.55) return null;
+    return { sig: clamp(score / 1.6, -0.9, 0.9), why: [`score quantitatif ${score >= 0 ? '+' : ''}${score.toFixed(2)}`, `momentum 6 mois ajusté de la volatilité ${zMom.toFixed(1)}`, `retour court terme ${zRev.toFixed(1)}`], stopATR: 2, targetATR: 3.5, hold: 15 };
+  },
+
   /** Scalping : à utiliser sur des bougies de 5 minutes. */
   scalp(S, i) {
     const c = S.close[i];
@@ -281,7 +362,7 @@ export const STRATEGIES = {
   },
 };
 
-export const SWING_STRATEGIES = ['trend', 'meanrev', 'breakout', 'momentum'];
+export const SWING_STRATEGIES = ['trend', 'meanrev', 'breakout', 'momentum', 'volatility', 'mtf', 'quant'];
 
 /* ---------------------------------------------------------
    SIMULATION SUR HISTORIQUE
@@ -481,7 +562,7 @@ const SECTORS = {
   industrie: ['CAT', 'DE', 'BA', 'GE', 'HON', 'UPS', 'RTX', 'LMT'],
 };
 
-export const sectorOf = (symbol) => Object.entries(SECTORS).find(([, list]) => list.includes(symbol))?.[0] ?? 'indices et autres';
+export const sectorOf = (symbol) => Object.entries(SECTORS).find(([, list]) => list.includes(symbol))?.[0] ?? EXTRA_RISK_SECTOR[symbol] ?? 'indices et autres';
 
 /* ---------------------------------------------------------
    CONSEIL SYNTHÉTIQUE (affiché aux joueurs et utilisé par leur robot)
@@ -548,7 +629,7 @@ export function createData(loadHistory) {
       const candles = (body.candles ?? []).slice(-last);
       const value = { S: buildSeries(candles), candles };
       cache.set(key, { at: Date.now(), value });
-      if (cache.size > 500) cache.delete(cache.keys().next().value);
+      if (cache.size > 700) cache.delete(cache.keys().next().value);
       return value;
     },
   };

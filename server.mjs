@@ -38,11 +38,14 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './Calendar.mjs';
+import { registerCalendar } from './calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
-import { startBot } from './Bot.mjs';
+import { startBot } from './bot.mjs';
+import { warrenDb } from './warrenstore.mjs';
+import { ensureLeaderTable, tryLead, releaseLead, leaderInfo, INSTANCE_ID } from './leader.mjs';
 import { startUserBots } from './userbots.mjs';
 
 dotenv.config();
@@ -82,11 +85,19 @@ app.use(
 );
 app.use(express.json({ limit: '300kb' }));
 
+// Rôle de ce serveur : leader (il fait trader Warren et écrit les comptes) ou veille (lecture seule).
+let isPrimary = true;
+app.use((req, res, next) => {
+  if (isPrimary || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  res.status(503).json({ error: 'Ce serveur est en veille : un autre serveur fait trader Warren. Utilise l’adresse principale (hébergeur).' });
+});
+app.get('/healthz', (_req, res) => res.json({ ok: true, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID, uptime: Math.round(process.uptime()) }));
+
 /* ---------------------------------------------------------
    INSTRUMENTS
    --------------------------------------------------------- */
 
-const SYMBOLS = [
+const BASE_SYMBOLS = [
   'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'AMD', 'NFLX',
   'ORCL', 'CRM', 'ADBE', 'INTC', 'QCOM', 'CSCO', 'IBM', 'NOW', 'PLTR', 'PANW',
   'CRWD', 'UBER', 'ABNB', 'BKNG', 'DIS', 'KO', 'PEP', 'MCD', 'WMT', 'COST',
@@ -97,6 +108,7 @@ const SYMBOLS = [
   'DIA', 'IWM', 'VTI', 'GLD', 'TLT', 'XLF', 'XLK', 'XLE', 'XLV', 'SMH',
   'SOXX', 'ARKK', 'VNQ', 'USO', 'EEM', 'EFA',
 ];
+const SYMBOLS = [...BASE_SYMBOLS, ...UNIVERSE_EXTRA.map((x) => x[0]).filter((x) => !BASE_SYMBOLS.includes(x))];
 const SYMBOL_SET = new Set(SYMBOLS);
 
 const INTERVALS = {
@@ -192,16 +204,36 @@ function nyParts(date) {
   return { weekday: get('weekday'), minutes: hour * 60 + Number(get('minute')) };
 }
 
-/** Séance régulière : lun-ven 9h30-16h00 (New York). Jours fériés non gérés. */
+/**
+ * Séances (heure de New York), depuis le passage au 23 h / 5 j (dimanche 6 décembre 2026) :
+ *   nuit 21h00-04h00 · pré-marché 04h00-09h30 · RÉGULIÈRE 09h30-16h00 · après-bourse 16h00-20h00 · pause 20h00-21h00.
+ *   Le marché rouvre le dimanche à 21h00 et ferme le vendredi à 20h00. Jours fériés non gérés.
+ * `open`  = séance régulière (comportement historique des joueurs, inchangé).
+ * `tradable` = n'importe quelle séance (utilisé par Warren). La nuit, seuls les ordres limites existent en vrai :
+ *   le simulateur applique donc des spreads plus larges et exige un cours récent (voir quoteUsable).
+ */
 function getMarketStatus(now) {
   const { weekday, minutes } = nyParts(new Date(now));
+  let session = 'closed';
 
-  if (weekday === 'Sat' || weekday === 'Sun') {
-    return { open: false, label: 'Marché US fermé (week-end)' };
-  }
-  if (minutes < 570) return { open: false, label: 'Marché US : avant l’ouverture' };
-  if (minutes >= 960) return { open: false, label: 'Marché US fermé' };
-  return { open: true, label: 'Marché US ouvert' };
+  if (weekday === 'Sat') session = 'closed';
+  else if (weekday === 'Sun') session = minutes >= 1260 ? 'overnight' : 'closed';
+  else if (weekday === 'Fri' && minutes >= 1200) session = 'closed';
+  else if (minutes < 240) session = 'overnight';
+  else if (minutes < 570) session = 'pre';
+  else if (minutes < 960) session = 'regular';
+  else if (minutes < 1200) session = 'post';
+  else if (minutes < 1260) session = 'closed';
+  else session = 'overnight';
+
+  const labels = {
+    regular: 'Marché US ouvert',
+    pre: 'Pré-marché US',
+    post: 'Après-bourse US',
+    overnight: 'Séance de nuit US (liquidité réduite)',
+    closed: weekday === 'Sat' || weekday === 'Sun' ? 'Marché US fermé (week-end)' : 'Marché US en pause',
+  };
+  return { open: session === 'regular', tradable: session !== 'closed', session, label: labels[session] };
 }
 
 function isRegularSession(date) {
@@ -263,7 +295,28 @@ function alpacaHeaders() {
   return { 'APCA-API-KEY-ID': apiKey, 'APCA-API-SECRET-KEY': secretKey };
 }
 
-async function alpacaGet(url) {
+/* File d'attente vers Alpaca : le plan gratuit autorise 200 requêtes / minute. On en utilise au plus ALPACA_RPM (170 par défaut),
+   dont 40 sont RÉSERVÉES à l'affichage (graphiques, cours) : l'entraînement de Warren ne peut jamais les priver de passage.
+   Un « 429 » est rejoué automatiquement après la pause demandée par Alpaca (en-tête Retry-After). */
+const rl = { stamps: [], blockedUntil: 0, total: 0, retries: 0, waitedMs: 0 };
+async function alpacaSlot(ui) {
+  const cap = (Number(process.env.ALPACA_RPM) || 170) - (ui ? 0 : 40);
+  const begin = Date.now();
+  for (;;) {
+    const now = Date.now();
+    rl.stamps = rl.stamps.filter((t) => now - t < 60_000);
+    if (now >= rl.blockedUntil && rl.stamps.length < cap) {
+      rl.stamps.push(now);
+      rl.total += 1;
+      rl.waitedMs += now - begin;
+      return;
+    }
+    const wait = Math.max(rl.blockedUntil - now, rl.stamps.length >= cap ? 60_000 - (now - rl.stamps[0]) : 0, 200);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 3000)));
+  }
+}
+
+async function alpacaGet(url, { ui = false } = {}) {
   const headers = alpacaHeaders();
 
   if (!headers) {
@@ -272,20 +325,31 @@ async function alpacaGet(url) {
     throw error;
   }
 
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
-  const data = await response.json().catch(() => ({}));
+  for (let attempt = 0; ; attempt++) {
+    await alpacaSlot(ui);
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(25_000) });
 
-  if (!response.ok) {
-    const error = new Error(data.message || `Erreur Alpaca ${response.status}`);
-    error.status = response.status;
-    throw error;
+    if (response.status === 429 && attempt < 5) {
+      const wait = Number(response.headers.get('retry-after')) || 4 * (attempt + 1);
+      rl.blockedUntil = Date.now() + wait * 1000;
+      rl.retries += 1;
+      continue;
+    }
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      const error = new Error(data.message || `Erreur Alpaca ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
+
+    return data;
   }
-
-  return data;
 }
 
 /** Bougies de plusieurs symboles en une requête (pagination incluse). */
-async function fetchBarsMulti(symbols, timeframe, start, end) {
+async function fetchBarsMulti(symbols, timeframe, start, end, { maxPages = 10, ui = false, adjustment = 'raw' } = {}) {
   const out = {};
   let pageToken = null;
   let pages = 0;
@@ -299,10 +363,10 @@ async function fetchBarsMulti(symbols, timeframe, start, end) {
     url.searchParams.set('limit', '10000');
     url.searchParams.set('sort', 'asc');
     url.searchParams.set('feed', FEED);
-    url.searchParams.set('adjustment', 'raw');
+    url.searchParams.set('adjustment', adjustment);
     if (pageToken) url.searchParams.set('page_token', pageToken);
 
-    const data = await alpacaGet(url);
+    const data = await alpacaGet(url, { ui });
 
     for (const [symbol, list] of Object.entries(data.bars || {})) {
       (out[symbol] ||= []).push(...list);
@@ -310,7 +374,7 @@ async function fetchBarsMulti(symbols, timeframe, start, end) {
 
     pageToken = data.next_page_token || null;
     pages += 1;
-  } while (pageToken && pages < 5);
+  } while (pageToken && pages < maxPages);
 
   return out;
 }
@@ -327,6 +391,11 @@ function setQuote(symbol, built) {
 
   quoteCache.set(symbol, {
     price: built.price,
+    bid: built.bid ?? null,
+    ask: built.ask ?? null,
+    bidSize: built.bidSize ?? null,
+    askSize: built.askSize ?? null,
+    quoteTime: built.quoteTime ?? null,
     time: built.time ?? before?.time ?? null,
     prevClose: built.prevClose ?? before?.prevClose ?? null,
     open: built.open ?? before?.open,
@@ -404,8 +473,17 @@ function buildSnapshot(snap) {
 
   const prevClose = Number(sameSession ? snap.prevDailyBar?.c : snap.dailyBar?.c);
 
+  const bid = Number(snap.latestQuote?.bp);
+  const ask = Number(snap.latestQuote?.ap);
+  const quoteTime = snap.latestQuote?.t ? Date.parse(snap.latestQuote.t) : null;
+
   const out = {
     price,
+    bid: bid > 0 && ask > 0 && ask >= bid ? bid : null,
+    ask: bid > 0 && ask > 0 && ask >= bid ? ask : null,
+    bidSize: Number(snap.latestQuote?.bs) || null,
+    askSize: Number(snap.latestQuote?.as) || null,
+    quoteTime,
     time: snap.latestTrade?.t ?? null,
     prevClose: Number.isFinite(prevClose) && prevClose > 0 ? prevClose : null,
   };
@@ -420,13 +498,21 @@ function buildSnapshot(snap) {
   return out;
 }
 
-async function pollSnapshots() {
-  const url = new URL('https://data.alpaca.markets/v2/stocks/snapshots');
-  url.searchParams.set('symbols', SYMBOLS.join(','));
-  url.searchParams.set('feed', FEED);
+/** Instantanés Alpaca par paquets de 150 valeurs (l'univers compte plusieurs centaines de titres). */
+async function fetchSnapshots(feed = FEED) {
+  const out = {};
+  for (let i = 0; i < SYMBOLS.length; i += 150) {
+    const url = new URL('https://data.alpaca.markets/v2/stocks/snapshots');
+    url.searchParams.set('symbols', SYMBOLS.slice(i, i + 150).join(','));
+    url.searchParams.set('feed', feed);
+    const raw = await alpacaGet(url, { ui: true });
+    Object.assign(out, raw.snapshots ?? raw);
+  }
+  return out;
+}
 
-  const raw = await alpacaGet(url);
-  const data = raw.snapshots ?? raw;
+async function pollSnapshots() {
+  const data = await fetchSnapshots();
 
   for (const [symbol, snap] of Object.entries(data)) {
     const built = buildSnapshot(snap);
@@ -519,12 +605,7 @@ async function pollHybrid() {
   let snaps = {};
 
   if (state === 'live') {
-    const url = new URL('https://data.alpaca.markets/v2/stocks/snapshots');
-    url.searchParams.set('symbols', SYMBOLS.join(','));
-    url.searchParams.set('feed', 'iex');
-
-    const raw = await alpacaGet(url);
-    snaps = raw.snapshots ?? raw;
+    snaps = await fetchSnapshots('iex');
   }
 
   for (const symbol of SYMBOLS) {
@@ -732,11 +813,17 @@ async function pollLoop() {
    --------------------------------------------------------- */
 
 const HISTORY_TTL_MS = 15_000;
+const BG_DAYS = { '1min': 5, '5min': 12, '15min': 25, '30min': 45, '1h': 70, '2h': 120, '4h': 260 };
 const historyCache = new Map();
 const historyInflight = new Map();
 
-async function buildHistory(symbol, interval) {
-  const settings = INTERVALS[interval];
+async function buildHistory(symbol, interval, { ui = true } = {}) {
+  const settings = { ...INTERVALS[interval] };
+  // Warren n'a besoin que de la fin de l'historique : fenêtres courtes = bien moins de requêtes.
+  if (!ui && BG_DAYS[interval]) {
+    settings.days = BG_DAYS[interval];
+    delete settings.years;
+  }
 
   const end = new Date(Date.now() - DELAY_MINUTES * 60_000);
   const start = new Date(end);
@@ -778,7 +865,7 @@ async function buildHistory(symbol, interval) {
     do {
       const url = new URL(baseUrl);
       if (pageToken) url.searchParams.set('page_token', pageToken);
-      const data = await alpacaGet(url);
+      const data = await alpacaGet(url, { ui });
 
       if (!Array.isArray(data.bars)) {
         const error = new Error('Réponse Alpaca invalide.');
@@ -842,15 +929,22 @@ async function buildHistory(symbol, interval) {
   };
 }
 
-async function loadHistory(symbol, interval) {
+async function loadHistory(symbol, interval, { ui = false } = {}) {
+  // Séances quotidiennes : lues dans la réserve compacte (rafraîchie en bloc), sans aucun appel réseau.
+  if (interval === '1day' && dailyStore.has(symbol)) {
+    if (Date.now() - dailyMeta.at > DAILY_STALE_MS && !dailyMeta.running) void bulkRefreshDaily({ full: false });
+    return dailyBody(symbol);
+  }
+
   const key = `${symbol}|${interval}`;
   const cached = historyCache.get(key);
 
-  const ttl = INTRADAY.includes(interval) && !['1min', '2min', '3min', '5min'].includes(interval) ? 45_000 : HISTORY_TTL_MS;
+  const fast = ['1min', '2min', '3min', '5min'].includes(interval);
+  const ttl = INTRADAY.includes(interval) && !fast ? (ui ? 45_000 : 240_000) : fast && !ui ? 90_000 : HISTORY_TTL_MS;
   if (cached && Date.now() - cached.at < ttl) return cached.body;
   if (historyInflight.has(key)) return historyInflight.get(key);
 
-  const promise = buildHistory(symbol, interval)
+  const promise = buildHistory(symbol, interval, { ui })
     .then((body) => {
       historyCache.set(key, { at: Date.now(), body });
 
@@ -866,6 +960,77 @@ async function loadHistory(symbol, interval) {
   return promise;
 }
 
+/* ---------------------------------------------------------
+   RÉSERVE QUOTIDIENNE : tout l'univers en quelques dizaines de requêtes
+   Un chargement complet au démarrage (≈ 10 ans, par paquets de 50 valeurs), puis un rafraîchissement
+   léger (12 derniers jours) toutes les 30 minutes. Warren lit ensuite ses 650 valeurs en mémoire, sans réseau.
+   Stockage compact (Float32) : ~45 Mo pour 650 valeurs sur 10 ans.
+   --------------------------------------------------------- */
+
+const dailyStore = new Map(); // symbole -> { ymd:Int32Array, o,h,l,c,v:Float32Array }
+const dailyMeta = { at: 0, running: false, fullAt: 0, loaded: 0, requests: 0, lastError: '', startedAt: 0, durationMs: 0 };
+const DAILY_STALE_MS = 30 * 60_000;
+const DAILY_START = process.env.DAILY_HISTORY_START || '2016-01-04';
+
+const ymdOf = (iso) => Number(iso.slice(0, 10).replaceAll('-', ''));
+const isoOf = (ymd) => `${Math.floor(ymd / 10000)}-${String(Math.floor(ymd / 100) % 100).padStart(2, '0')}-${String(ymd % 100).padStart(2, '0')}`;
+
+function mergeDaily(symbol, bars) {
+  const map = new Map();
+  const old = dailyStore.get(symbol);
+  if (old) for (let i = 0; i < old.ymd.length; i++) map.set(old.ymd[i], [old.o[i], old.h[i], old.l[i], old.c[i], old.v[i]]);
+  for (const b of bars) map.set(ymdOf(b.t), [Number(b.o), Number(b.h), Number(b.l), Number(b.c), Number(b.v) || 0]);
+  const keys = [...map.keys()].sort((a, b) => a - b);
+  const n = keys.length;
+  const entry = { ymd: new Int32Array(n), o: new Float32Array(n), h: new Float32Array(n), l: new Float32Array(n), c: new Float32Array(n), v: new Float32Array(n) };
+  keys.forEach((k, i) => {
+    const [o, h, l, c, v] = map.get(k);
+    entry.ymd[i] = k; entry.o[i] = o; entry.h[i] = h; entry.l[i] = l; entry.c[i] = c; entry.v[i] = v;
+  });
+  dailyStore.set(symbol, entry);
+}
+
+function dailyBody(symbol) {
+  const e = dailyStore.get(symbol);
+  const candles = [];
+  for (let i = 0; i < e.ymd.length; i++) {
+    candles.push({ time: isoOf(e.ymd[i]), open: e.o[i], high: e.h[i], low: e.l[i], close: e.c[i], volume: e.v[i] });
+  }
+  return { symbol, interval: '1day', candles, count: candles.length, pages: 0, serverVersion: 'station-3', source: `Alpaca ${FEED.toUpperCase()} (réserve quotidienne)` };
+}
+
+async function bulkRefreshDaily({ full }) {
+  if (dailyMeta.running) return;
+  dailyMeta.running = true;
+  dailyMeta.startedAt = Date.now();
+  const before = rl.total;
+  try {
+    const end = new Date(Date.now() - DELAY_MINUTES * 60_000);
+    const start = full ? new Date(`${DAILY_START}T00:00:00Z`) : new Date(end.getTime() - 12 * 86_400_000);
+    const chunk = full ? 40 : 150;
+    let loaded = 0;
+    for (let i = 0; i < SYMBOLS.length; i += chunk) {
+      const part = SYMBOLS.slice(i, i + chunk);
+      const bars = await fetchBarsMulti(part, '1Day', start, end, { maxPages: 60, adjustment: 'split' });
+      for (const symbol of part) {
+        if (bars[symbol]?.length) { mergeDaily(symbol, bars[symbol]); loaded += 1; }
+      }
+    }
+    dailyMeta.at = Date.now();
+    if (full) dailyMeta.fullAt = Date.now();
+    dailyMeta.loaded = dailyStore.size;
+    dailyMeta.lastError = '';
+    console.log(`Réserve quotidienne ${full ? 'complète' : 'mise à jour'} : ${dailyStore.size} valeurs, ${rl.total - before} requêtes, ${Math.round((Date.now() - dailyMeta.startedAt) / 1000)} s.`);
+  } catch (error) {
+    dailyMeta.lastError = error.message;
+    console.warn('Réserve quotidienne : ', error.message);
+  } finally {
+    dailyMeta.requests += rl.total - before;
+    dailyMeta.durationMs = Date.now() - dailyMeta.startedAt;
+    dailyMeta.running = false;
+  }
+}
+
 app.get('/api/history', async (req, res) => {
   try {
     const symbol = String(req.query.symbol || 'AAPL').toUpperCase();
@@ -874,7 +1039,7 @@ app.get('/api/history', async (req, res) => {
     if (!/^[A-Z0-9._-]{1,20}$/.test(symbol)) return bad(res, 'Symbole invalide.');
     if (!INTERVALS[interval]) return bad(res, 'Intervalle invalide.');
 
-    sendJson(req, res, await loadHistory(symbol, interval));
+    sendJson(req, res, await loadHistory(symbol, interval, { ui: true }));
   } catch (error) {
     console.error('Erreur historique :', error.message);
     bad(res, error.message || 'Erreur interne du serveur.', error.status === 429 ? 429 : 502);
@@ -897,7 +1062,7 @@ app.get('/api/snapshots', (req, res) => {
 
   if (
     symbols.length === 0 ||
-    symbols.length > 120 ||
+    symbols.length > 900 ||
     !symbols.every((item) => /^[A-Z0-9._-]{1,20}$/.test(item))
   ) {
     return bad(res, 'Liste de symboles invalide.');
@@ -921,6 +1086,10 @@ app.get('/api/snapshots', (req, res) => {
       high: q.high,
       low: q.low,
       volume: q.volume,
+      bid: q.bid ?? null,
+      ask: q.ask ?? null,
+      bidSize: q.bidSize ?? null,
+      askSize: q.askSize ?? null,
     };
   }
 
@@ -948,15 +1117,13 @@ app.get('/api/status', (_req, res) => {
     updatedAt: quoteStatus.updatedAt,
     accounts: accounts.size,
     storage: pool ? 'postgresql' : 'fichiers',
+    role: isPrimary ? 'leader' : 'veille',
+    alpaca: { requestsLastMinute: rl.stamps.filter((t) => Date.now() - t < 60_000).length, total: rl.total, retries429: rl.retries, waitedSeconds: Math.round(rl.waitedMs / 1000), limitPerMinute: Number(process.env.ALPACA_RPM) || 170 },
+    dailyStore: { symbols: dailyStore.size, universe: SYMBOLS.length, lastRefresh: dailyMeta.at || null, fullLoad: dailyMeta.fullAt || null, running: dailyMeta.running, lastError: dailyMeta.lastError },
     fx: { usdEur: fxState.usdEur, source: fxState.source, date: fxState.date },
   });
 });
 
-// Réponse minimale pour un service de surveillance (évite la mise en veille de l'hébergeur).
-app.get('/healthz', (_req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json({ ok: true });
-});
 
 /* =========================================================
    MOTEUR DU PORTEFEUILLE
@@ -1167,7 +1334,7 @@ function applyFill(portfolio, orderId, fillUSD, fx, now, reason) {
 }
 
 /** Clôture complète d'une position au prix de marché (écart achat/vente appliqué). */
-function closePosition(portfolio, position, midPrice, fx, now, reason) {
+function closePosition(portfolio, position, midPrice, fx, now, reason, isRealQuote = false) {
   const closingLong = position.quantity > 0;
 
   const order = {
@@ -1189,7 +1356,7 @@ function closePosition(portfolio, position, midPrice, fx, now, reason) {
     orders: [order, ...portfolio.orders].slice(0, MAX_ORDERS),
   };
 
-  const fill = closingLong ? bidOf(midPrice) : askOf(midPrice);
+  const fill = isRealQuote ? midPrice : closingLong ? bidOf(midPrice) : askOf(midPrice); // cours réel déjà au bid / à l'ask
 
   return applyFill(withOrder, order.id, fill, fx, now, reason);
 }
@@ -1258,7 +1425,7 @@ function processPortfolio(input, quotes, fx, canTrade, now) {
 
     const mid = quote.last;
     const buying = order.side === 'ACHAT';
-    const executable = buying ? askOf(mid) : bidOf(mid);
+    const executable = buying ? (quote.ask ?? askOf(mid)) : (quote.bid ?? bidOf(mid));
 
     const limitOk = () =>
       buying
@@ -1309,6 +1476,8 @@ function processPortfolio(input, quotes, fx, canTrade, now) {
 
     const mid = quote.last;
     const long = position.quantity > 0;
+    // Une sortie se fait au bid (position longue) ou à l'ask (position courte) : c'est ce prix qui déclenche les stops.
+    const exitPx = long ? (quote.bid ?? mid) : (quote.ask ?? mid);
 
     // Stop suiveur : suit le plus haut (long) ou le plus bas (short) atteint,
     // et ne recule jamais.
@@ -1343,12 +1512,12 @@ function processPortfolio(input, quotes, fx, canTrade, now) {
 
     if (
       position.stopLoss !== undefined &&
-      (long ? mid <= position.stopLoss : mid >= position.stopLoss)
+      (long ? exitPx <= position.stopLoss : exitPx >= position.stopLoss)
     ) {
       reason = position.trailingPct > 0 ? 'Stop suiveur déclenché' : 'Stop-loss déclenché';
     } else if (
       position.takeProfit !== undefined &&
-      (long ? mid >= position.takeProfit : mid <= position.takeProfit)
+      (long ? exitPx >= position.takeProfit : exitPx <= position.takeProfit)
     ) {
       reason = 'Take-profit atteint';
     } else {
@@ -1361,7 +1530,7 @@ function processPortfolio(input, quotes, fx, canTrade, now) {
 
     if (!reason) continue;
 
-    const result = closePosition(portfolio, position, mid, fx, now, reason);
+    const result = closePosition(portfolio, position, quote.bid || quote.ask ? exitPx : mid, fx, now, reason, Boolean(quote.bid || quote.ask));
 
     portfolio = result.portfolio;
     notices.push({
@@ -1404,6 +1573,8 @@ async function initStorage() {
        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
   );
+  await ensureLeaderTable(pool);
+  await warrenDb.init(pool);
 }
 
 async function storeLoadAll() {
@@ -1537,7 +1708,7 @@ function freshAccount(pseudo, pin) {
 let flushing = false;
 
 async function flushDirty() {
-  if (flushing) return;
+  if (!isPrimary || flushing) return;
   flushing = true;
 
   try {
@@ -1611,7 +1782,14 @@ function engineQuotes() {
   const out = {};
 
   for (const [symbol, quote] of quoteCache) {
-    if (now - quote.at < QUOTE_MAX_AGE_MS) out[symbol] = { last: quote.price };
+    if (now - quote.at >= QUOTE_MAX_AGE_MS) continue;
+    out[symbol] = { last: quote.price };
+    // Carnet réel : on n'utilise le bid/ask que s'il est récent et cohérent (écart < 3 %), sinon le spread modélisé.
+    const fresh = quote.quoteTime && now - quote.quoteTime < 120_000;
+    if (fresh && quote.bid > 0 && quote.ask >= quote.bid && (quote.ask - quote.bid) / quote.price < 0.03) {
+      out[symbol].bid = quote.bid;
+      out[symbol].ask = quote.ask;
+    }
   }
 
   return out;
@@ -1626,7 +1804,7 @@ function addNotices(account, list, now) {
 
 /** Marque le compte s'il a exécuté un ordre alors que la séance était fermée. */
 function checkTaint(account, before, after, now) {
-  if (account.tainted || getMarketStatus(now).open) return;
+  if (account.tainted || account.isBot || getMarketStatus(now).open) return;
 
   const known = executedIds(before);
 
@@ -1644,7 +1822,7 @@ function processAccount(account, now = Date.now()) {
 
   const before = account.portfolio;
   const canTrade =
-    getMarketStatus(now).open || (ALLOW_AFTER_HOURS && account.settings.afterHours);
+    getMarketStatus(now).open || (account.isBot && getMarketStatus(now).tradable) || (ALLOW_AFTER_HOURS && account.settings.afterHours);
   const result = processPortfolio(before, engineQuotes(), fx, canTrade, now);
 
   let changed = result.portfolio !== before;
@@ -1694,6 +1872,7 @@ function processAccount(account, now = Date.now()) {
 }
 
 function runEngine() {
+  if (!isPrimary) return;
   const now = Date.now();
 
   for (const account of accounts.values()) {
@@ -2176,11 +2355,15 @@ registerIndices(app);
 registerFinancials(app, { symbolSet: SYMBOL_SET });
 
 await initStorage();
+isPrimary = await tryLead(pool).catch(() => false);
+console.log(isPrimary
+  ? `Rôle : LEADER (${INSTANCE_ID}) : ce serveur fait trader et entraîner Warren.`
+  : `Rôle : VEILLE (${INSTANCE_ID}) : un autre serveur est leader (ou WARREN_ROLE=standby). Ce serveur ne trade pas et n'écrit rien.`);
 await loadAccounts();
 
 const bot = startBot({
   accounts, dirty, quoteCache, freshAccount, processAccount, newId, loadHistory,
-  symbolSet: SYMBOL_SET, getMarketStatus, currentFx, totalEquityOf,
+  symbolSet: SYMBOL_SET, getMarketStatus, currentFx, totalEquityOf, isPrimary: () => isPrimary, dailyReady: () => dailyMeta.fullAt > 0,
 });
 
 // Séparation côté serveur : le public ne reçoit que capital, positions et opérations clôturées.
@@ -2203,6 +2386,20 @@ app.post('/api/bot/admin/pause', (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/bot/admin/history/:kind', async (req, res) => {
+  if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
+  const rows = await warrenDb.history(req.params.kind, Number(req.query.limit) || 200, Number(req.query.offset) || 0);
+  if (rows === null) return bad(res, 'Historique indisponible (base PostgreSQL absente ou type inconnu).', 404);
+  res.json({ kind: req.params.kind, rows });
+});
+
+app.get('/api/bot/admin/store', async (req, res) => {
+  if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
+  let leader = null;
+  try { leader = await leaderInfo(pool); } catch { /* sans base */ }
+  res.json({ database: Boolean(pool), ready: warrenDb.ready, lastError: warrenDb.lastError, counts: await warrenDb.counts(), leader, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID });
+});
+
 app.post('/api/bot/admin/backtest', (req, res) => {
   if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
   res.json({ ok: bot.admin.runBacktest() });
@@ -2210,7 +2407,7 @@ app.post('/api/bot/admin/backtest', (req, res) => {
 
 startUserBots(app, auth, {
   accounts, dirty, quoteCache, processAccount, newId, symbolSet: SYMBOL_SET,
-  getMarketStatus, currentFx, totalEquityOf, data: bot.data,
+  getMarketStatus, currentFx, totalEquityOf, data: bot.data, isPrimary: () => isPrimary,
 });
 
 // Le moteur tourne aussi entre deux cycles de cours : le classement bouge toute la journée.
@@ -2225,10 +2422,25 @@ if (!pool) {
 await refreshFx();
 
 setInterval(() => void flushDirty(), 3000);
+
+// Bail de leader : renouvelée toutes les 15 s. Un changement de rôle impose un redémarrage (l'état en mémoire n'est plus à jour).
+setInterval(async () => {
+  try {
+    const now = await tryLead(pool);
+    if (now !== isPrimary) {
+      console.warn(now ? 'Le leader précédent a disparu : redémarrage pour devenir leader avec un état à jour…' : 'Rôle de leader perdu : arrêt pour éviter tout conflit.');
+      await flushDirty();
+      process.exit(75); // l'hébergeur (Docker / Render / Fly) relance le serveur automatiquement
+    }
+  } catch (error) {
+    console.warn('Bail de leader illisible :', error.message);
+  }
+}, 15_000).unref();
 setInterval(() => void refreshFx(), 3 * 3600_000).unref();
 
 async function shutdown() {
   await flushDirty();
+  await releaseLead(pool);
   process.exit(0);
 }
 
@@ -2242,4 +2454,9 @@ app.listen(PORT, () => {
       `${accounts.size} compte(s) · stockage ${pool ? 'PostgreSQL' : `fichiers (${DATA_DIR})`}`,
   );
   void pollLoop();
+  if (isPrimary) {
+    // Chargement groupé de l'historique quotidien de tout l'univers, puis mises à jour légères.
+    setTimeout(() => void bulkRefreshDaily({ full: true }), 3000).unref();
+    setInterval(() => void bulkRefreshDaily({ full: false }), 30 * 60_000).unref();
+  }
 });
