@@ -8,7 +8,7 @@
    milliers d'essais, quelques-uns réussissent toujours par hasard, d'où l'exigence de répétition).
    ========================================================= */
 
-import { simulate } from './Engine.mjs';
+import { simulate } from './engine.mjs';
 
 const f = Number.isFinite;
 const atoms = [];

@@ -7,7 +7,7 @@
    leur pouvoir prédictif réel est ce que l'entraînement de Warren mesure.
    ========================================================= */
 
-import { STRATEGIES, SWING_STRATEGIES, clamp } from './Engine.mjs';
+import { STRATEGIES, SWING_STRATEGIES, clamp } from './engine.mjs';
 
 const POS = /\b(beat|beats|surge|surges|soar|soars|rally|rallies|record|upgrade|upgraded|raises|raised|strong|jumps?|gains?|rises?|profit|growth|approval|approved|outperform|bullish|boost|rebound|tops|optimism|wins?|breakthrough|buyback|partnership|contract|adoption|inflows?|etf approval)\b/i;
 const NEG = /\b(miss|misses|plunge|plunges|tumble|tumbles|downgrade|downgraded|lawsuit|probe|investigation|recall|cuts?|layoffs?|falls?|slump|warning|warns?|bankruptcy|fraud|tariffs?|sell-?off|crash|slides?|drops?|weak|recession|fears?|loss|losses|war|default|sanctions|halt|resigns?|delay|delays|delayed|ban|banned|fine|fined|hack|hacked|outflows?|liquidations?)\b/i;
