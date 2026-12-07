@@ -37,7 +37,7 @@ import {
   STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, metricsOf, DEFAULT_COST_BPS, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
 } from './engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 import { getFinancials } from './financials.mjs';
 import { warrenDb } from './warrenstore.mjs';
