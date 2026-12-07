@@ -6,7 +6,7 @@
    ========================================================= */
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildSeries } from './engine.mjs';
+import { buildSeries } from './Engine.mjs';
 
 const DIR = path.resolve(process.env.WARREN_CACHE_DIR || './cache');
 const TTL = 7 * 24 * 3600_000;
