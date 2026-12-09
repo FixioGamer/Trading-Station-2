@@ -226,10 +226,24 @@ export function startBot(ctx) {
       stopTriggered: false,
       status: 'EN ATTENTE',
       createdAt: new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }),
+      createdMs: Date.now(),
     };
     account.portfolio = { ...account.portfolio, orders: [order, ...account.portfolio.orders].slice(0, 200) };
     processAccount(account);
     dirty.add(pseudo);
+    return account.portfolio.orders.find((o) => o.id === order.id) ?? order;
+  }
+
+  /** Un ordre de Warren déjà en attente sur ce titre ? (évite d'empiler des ordres de clôture identiques) */
+  const pendingOrder = (symbol) => account.portfolio.orders.find((o) => o.symbol === symbol && o.status === 'EN ATTENTE');
+  /** Annule les ordres de Warren restés sans exécution depuis plus de 4 minutes (cours absent, hors séance…). */
+  function cancelStaleOrders(now) {
+    let n = 0;
+    const orders = account.portfolio.orders.map((o) => {
+      if (o.status === 'EN ATTENTE' && now - (o.createdMs ?? 0) > 4 * 60_000) { n += 1; return { ...o, status: 'ANNULÉ', note: 'Non exécuté : cours indisponible ou hors séance.' }; }
+      return o;
+    });
+    if (n) { account.portfolio = { ...account.portfolio, orders }; dirty.add(pseudo); tech('warn', `${n} ordre(s) non exécuté(s) depuis plus de 4 min annulé(s) : Warren les recalculera au prochain cycle.`); }
   }
 
   /* ================== 1. SIMULATION SUR L'HISTORIQUE ================== */
@@ -913,8 +927,11 @@ export function startBot(ctx) {
   let rrAll = 0;
   let rrScalp = 0;
 
+  let cycling = false;
   async function cycle() {
     if (!isPrimary()) return;
+    if (cycling) return; // jamais deux cycles en même temps : sinon une clôture serait envoyée deux fois et rouvrirait la position en sens inverse
+    cycling = true;
     try {
       const now = Date.now();
       status.lastRun = now;
@@ -965,6 +982,7 @@ export function startBot(ctx) {
         ? `Publication importante imminente (${macro.imminent.title}) : pas de nouvelle entrée, levier coupé.`
         : status.halted || `Régime ${regime.name}${regime.volatile ? ', volatilité élevée' : ''} : surveillance active.`;
 
+      cancelStaleOrders(now);
       const positions = account.portfolio.positions;
       const held = positions.map((p) => p.symbol);
 
@@ -978,8 +996,13 @@ export function startBot(ctx) {
         const last = quote.price;
         const qty = Math.abs(pos.quantity);
         const close = (action, why) => {
-          placeOrder(symbol, dir > 0 ? 'VENTE' : 'ACHAT', qty);
-          log(symbol, action, why);
+          if (pendingOrder(symbol)) return; // une clôture est déjà en cours : on n'en empile pas une deuxième
+          const result = placeOrder(symbol, dir > 0 ? 'VENTE' : 'ACHAT', qty);
+          if (result.status === 'REJETÉ') {
+            tech('warn', `Clôture de ${symbol} rejetée : ${result.note ?? 'raison inconnue'}.`);
+            return;
+          }
+          log(symbol, result.status === 'EN ATTENTE' ? `${action} · en attente d’exécution` : action, why);
         };
 
         // Levier coupé avant une publication majeure et avant la clôture.
@@ -1050,6 +1073,7 @@ export function startBot(ctx) {
       for (let k = 0; k < 25; k++) queue.add(universe[rrAll++ % universe.length]);
       if (scalpList.length) for (let k = 0; k < 2; k++) queue.add(scalpList[rrScalp++ % scalpList.length]);
       for (const s of held) queue.delete(s);
+      for (const o of account.portfolio.orders) if (o.status === 'EN ATTENTE') queue.delete(o.symbol);
 
       const watch = [];
 
@@ -1135,6 +1159,8 @@ export function startBot(ctx) {
       status.watch = watch.sort((a, b) => b.score - a.score).slice(0, 8);
     } catch (error) {
       console.warn('Warren :', error.message);
+    } finally {
+      cycling = false;
     }
   }
 

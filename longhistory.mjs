@@ -56,23 +56,17 @@ async function fetchStooq(symbol) {
   return out;
 }
 
-async function fetchYahoo(symbol, host, attempt = 0) {
-  const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=max&interval=1d&includeAdjustedClose=true`;
+async function fetchYahoo(symbol, host, query, attempt = 0) {
+  const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?${query}`;
   const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36', Accept: 'application/json' }, signal: AbortSignal.timeout(20_000) });
-  if (res.status === 429 && attempt < 2) { await new Promise((r) => setTimeout(r, 4000 * (attempt + 1))); return fetchYahoo(symbol, host, attempt + 1); }
+  if (res.status === 429 && attempt < 2) { await new Promise((r) => setTimeout(r, 4000 * (attempt + 1))); return fetchYahoo(symbol, host, query, attempt + 1); }
   if (!res.ok) throw new Error(`Yahoo HTTP ${res.status}`);
   return res.json();
 }
 
-async function fetchOne(symbol) {
-  let j;
-  try {
-    try { j = await fetchYahoo(symbol, 'query1.finance.yahoo.com'); } catch { j = await fetchYahoo(symbol, 'query2.finance.yahoo.com'); }
-  } catch (yahooError) {
-    try { return await fetchStooq(symbol); } catch (e2) { throw new Error(`${yahooError.message} / ${e2.message}`); }
-  }
+function parseYahoo(j) {
   const r = j?.chart?.result?.[0];
-  if (!r?.timestamp) throw new Error('aucune donnée');
+  if (!r?.timestamp) throw new Error(j?.chart?.error?.description || 'aucune donnée');
   const q = r.indicators.quote[0];
   const adj = r.indicators.adjclose?.[0]?.adjclose;
   const out = [];
@@ -82,8 +76,35 @@ async function fetchOne(symbol) {
     const k = adj && adj[i] > 0 ? adj[i] / c : 1; // même coefficient sur toute la bougie : les formes restent intactes
     out.push({ time: r.timestamp[i], open: q.open[i] * k, high: q.high[i] * k, low: q.low[i] * k, close: c * k, volume: q.volume[i] || 0 });
   }
-  if (out.length < 500) throw new Error('historique trop court');
+  if (out.length < 500) throw new Error(`Yahoo : ${out.length} bougies seulement (granularité ${r.meta?.dataGranularity ?? '?'})`);
   return out;
+}
+
+/** Source 3 (facultative) : Twelve Data, si TWELVEDATA_API_KEY est renseignée (20 ans de bougies journalières). */
+async function fetchTwelve(symbol) {
+  const key = process.env.TWELVEDATA_API_KEY;
+  if (!key) throw new Error('Twelve Data : pas de clé');
+  const res = await fetch(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbol)}&interval=1day&outputsize=5000&order=ASC&apikey=${key}`, { signal: AbortSignal.timeout(25_000) });
+  const j = await res.json();
+  if (!Array.isArray(j?.values)) throw new Error(`Twelve Data : ${j?.message ?? 'aucune donnée'}`);
+  const out = j.values.map((v) => ({ time: Date.parse(`${v.datetime}T21:00:00Z`) / 1000, open: +v.open, high: +v.high, low: +v.low, close: +v.close, volume: +v.volume || 0 })).filter((c) => c.close > 0 && c.open > 0 && c.high > 0 && c.low > 0 && c.time > 0);
+  if (out.length < 500) throw new Error('Twelve Data : historique trop court');
+  return out;
+}
+
+async function fetchOne(symbol) {
+  const errors = [];
+  const now = Math.floor(Date.now() / 1000);
+  // Yahoo : dates explicites (period1=0 → depuis le début), plus fiable que range=max qui peut renvoyer du mensuel.
+  for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+    try {
+      const j = await fetchYahoo(symbol, host, `period1=0&period2=${now}&interval=1d&includeAdjustedClose=true&events=div%2Csplit`);
+      return parseYahoo(j);
+    } catch (e) { errors.push(e.message); }
+  }
+  try { return await fetchStooq(symbol); } catch (e) { errors.push(e.message); }
+  try { return await fetchTwelve(symbol); } catch (e) { errors.push(e.message); }
+  throw new Error(errors.join(' / '));
 }
 
 let loaded = null;

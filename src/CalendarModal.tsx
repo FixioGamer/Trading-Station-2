@@ -798,7 +798,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                               {st.w.toFixed(2)}
                             </span>
                             <span className="muted">
-                              {st.bt ? `${st.bt.oos >= 0 ? '+' : ''}${st.bt.oos} R (${st.bt.oosN} tests, ${Math.round(st.bt.win * 100)} %)` : '—'}
+                              {st.bt ? `${st.bt.oos >= 0 ? '+' : ''}${st.bt.oos} R${Number.isFinite(st.bt.oosN) ? ` (${st.bt.oosN} tests${Number.isFinite(st.bt.win) ? `, ${Math.round(st.bt.win * 100)} %` : ''})` : ' (bibliothèque : voir la liste)'}` : '—'}
                             </span>
                             <span className="muted">{st.live.n ? `${st.live.n} trades · ${Math.round((st.live.wins / st.live.n) * 100)} %` : '—'}</span>
                           </div>
