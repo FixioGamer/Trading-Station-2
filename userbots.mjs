@@ -19,7 +19,7 @@
                                 getMarketStatus, currentFx, totalEquityOf, data: bot.data });
    ========================================================= */
 
-import { advise } from './engine.mjs';
+import { advise } from './Engine.mjs';
 import { fullScore, sentimentOf, fundamentalScore, CRYPTO_LINKED } from './scoring.mjs';
 import { getHeadlines } from './extras.mjs';
 import { getFinancials } from './financials.mjs';
