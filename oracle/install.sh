@@ -7,6 +7,11 @@ APP_DIR="$HOME/meridian"
 IP="${PUBLIC_IP:-$(curl -s https://api.ipify.org)}"
 DOMAIN="${IP//./-}.nip.io"   # ex. 130-61-1-2.nip.io -> pointe vers ton IP, HTTPS gratuit
 
+# Mémoire de secours (2 Go) : utile sur la petite machine gratuite de 1 Go
+if ! swapon --show | grep -q .; then
+  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+  grep -q /swapfile /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
 sudo apt-get update -y
 sudo apt-get install -y git curl ca-certificates debian-keyring debian-archive-keyring apt-transport-https gpg
 # Node 22
@@ -57,7 +62,7 @@ Wants=network-online.target
 User=$USER
 WorkingDirectory=$APP_DIR
 EnvironmentFile=$HOME/meridian.env
-ExecStart=/usr/bin/node server.mjs
+ExecStart=/usr/bin/node --max-old-space-size=700 server.mjs
 Restart=always
 RestartSec=5
 [Install]
