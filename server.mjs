@@ -43,7 +43,7 @@ import { registerExtras } from './extras.mjs';
 import { registerCalendar } from './calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
-import { startBot } from './bot.mjs';
+import { startBot } from './Bot.mjs';
 import { warrenDb } from './warrenstore.mjs';
 import { ensureLeaderTable, tryLead, releaseLead, leaderInfo, INSTANCE_ID } from './leader.mjs';
 import { startUserBots } from './userbots.mjs';
