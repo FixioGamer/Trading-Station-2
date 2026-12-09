@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
-import { analyze, sizePosition, type Analysis } from './analyst';
+import { analyze, sizePosition } from './analyst';
 import {
   ASSETS,
   ASSET_SYMBOLS,
