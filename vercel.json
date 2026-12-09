@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://REMPLACE-PAR-TON-DOMAINE.nip.io/api/:path*"
+      "destination": "https://141-145-209-216.nip.io/api/:path*"
     },
     {
       "source": "/healthz",
-      "destination": "https://REMPLACE-PAR-TON-DOMAINE.nip.io/healthz"
+      "destination": "https://141-145-209-216.nip.io/healthz"
     }
   ]
 }
