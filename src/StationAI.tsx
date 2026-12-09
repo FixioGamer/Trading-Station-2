@@ -772,19 +772,21 @@ function WarrenIndex({ symbol }: { symbol: string }) {
     let stop = false;
     let timer: number | undefined;
     const load = async () => {
+      let failed = false;
       try {
-        const r = await fetch(`/api/score?symbol=${encodeURIComponent(symbol)}`);
+        const r = await fetch(`/api/score?symbol=${encodeURIComponent(symbol)}`, { signal: AbortSignal.timeout(30_000) });
         const j = (await r.json()) as WarrenScore & { error?: string };
         if (stop) return;
-        if (!r.ok) setError(j.error ?? 'Note indisponible.');
+        if (!r.ok) { setError(j.error ?? 'Note indisponible.'); failed = true; }
         else {
           setData(j);
           setError('');
         }
       } catch {
-        if (!stop) setError('Note indisponible pour le moment.');
+        if (!stop) setError('Note indisponible pour le moment (nouvelle tentative…).');
+        failed = true;
       }
-      if (!stop) timer = window.setTimeout(load, 90_000);
+      if (!stop) timer = window.setTimeout(load, failed ? 8_000 : 90_000);
     };
     setData(null);
     void load();

@@ -1,6 +1,6 @@
 /* =========================================================
    BIBLIOTHÈQUE DE STRATÉGIES (génome)
-   Une stratégie = 1 à 3 CONDITIONS (« RSI < 30 », « prix > moyenne 200 », « compression des bandes »…)
+   Une stratégie = 1 à 4 CONDITIONS (« RSI < 30 », « prix > moyenne 200 », « compression des bandes »…)
    + un sens (achat / vente à découvert) + stop, objectif et durée maximale.
    Avec ~85 conditions, plus de 100 000 combinaisons existent. Warren en tire au hasard, croise et fait muter les meilleures,
    les teste sur des périodes d'entraînement puis sur deux périodes de validation jamais vues, et ne GARDE que celles qui
@@ -8,7 +8,7 @@
    milliers d'essais, quelques-uns réussissent toujours par hasard, d'où l'exigence de répétition).
    ========================================================= */
 
-import { simulate } from './Engine.mjs';
+import { simulate } from './engine.mjs';
 
 const f = Number.isFinite;
 const atoms = [];
@@ -120,6 +120,96 @@ mk('volBurst', 'volume extrême (> 3×) sur hausse', (S, i) => S.volRatio[i] > 3
 mk('hh', 'plus haut et plus bas en hausse (2 séances)', (S, i) => S.high[i] > S.high[i - 1] && S.low[i] > S.low[i - 1] && S.high[i - 1] > S.high[i - 2]);
 mk('ll', 'plus haut et plus bas en baisse (2 séances)', (S, i) => S.high[i] < S.high[i - 1] && S.low[i] < S.low[i - 1] && S.low[i - 1] < S.low[i - 2]);
 
+
+// ---- Extension : ~70 conditions de plus (moyennes exponentielles, cassures sur plusieurs durées, croisements, écarts, séries) ----
+const memo = new WeakMap();
+const cached = (S, key, build) => {
+  let m = memo.get(S);
+  if (!m) memo.set(S, (m = {}));
+  return m[key] ?? (m[key] = build());
+};
+const emaOf = (S, n) => cached(S, `ema${n}`, () => {
+  const a = new Float32Array(S.n);
+  const k = 2 / (n + 1);
+  a[0] = S.close[0];
+  for (let i = 1; i < S.n; i++) a[i] = S.close[i] * k + a[i - 1] * (1 - k);
+  return a;
+});
+const rollMax = (S, n, field) => cached(S, `max${field}${n}`, () => {
+  const a = new Float32Array(S.n);
+  for (let i = 0; i < S.n; i++) { let v = -Infinity; for (let k = Math.max(0, i - n); k < i; k++) v = Math.max(v, S[field][k]); a[i] = v; }
+  return a;
+});
+const rollMin = (S, n, field) => cached(S, `min${field}${n}`, () => {
+  const a = new Float32Array(S.n);
+  for (let i = 0; i < S.n; i++) { let v = Infinity; for (let k = Math.max(0, i - n); k < i; k++) v = Math.min(v, S[field][k]); a[i] = v; }
+  return a;
+});
+for (const n of [9, 21, 50]) {
+  mk(`px>ema${n}`, `prix > moyenne exponentielle ${n}`, (S, i) => S.close[i] > emaOf(S, n)[i]);
+  mk(`px<ema${n}`, `prix < moyenne exponentielle ${n}`, (S, i) => S.close[i] < emaOf(S, n)[i]);
+}
+mk('ema9>21', 'moyenne exp. 9 > moyenne exp. 21', (S, i) => emaOf(S, 9)[i] > emaOf(S, 21)[i]);
+mk('ema9<21', 'moyenne exp. 9 < moyenne exp. 21', (S, i) => emaOf(S, 9)[i] < emaOf(S, 21)[i]);
+mk('ema9x21up', 'croisement haussier des moyennes exp. 9/21', (S, i) => emaOf(S, 9)[i] > emaOf(S, 21)[i] && emaOf(S, 9)[i - 1] <= emaOf(S, 21)[i - 1]);
+mk('ema9x21dn', 'croisement baissier des moyennes exp. 9/21', (S, i) => emaOf(S, 9)[i] < emaOf(S, 21)[i] && emaOf(S, 9)[i - 1] >= emaOf(S, 21)[i - 1]);
+for (const n of [5, 10, 60, 120]) {
+  mk(`brk${n}`, `cassure du plus haut ${n} j`, (S, i) => S.close[i] > rollMax(S, n, 'high')[i]);
+  mk(`brkdn${n}`, `cassure du plus bas ${n} j`, (S, i) => S.close[i] < rollMin(S, n, 'low')[i]);
+}
+for (const v of [0.02, 0.04]) {
+  mk(`ret1>${v}`, `hausse du jour > ${v * 100} %`, (S, i) => S.close[i] > S.close[i - 1] * (1 + v));
+  mk(`ret1<${v}`, `baisse du jour > ${v * 100} %`, (S, i) => S.close[i] < S.close[i - 1] * (1 - v));
+}
+mk('gapUp1', 'ouverture en hausse de plus de 1 %', (S, i) => S.open[i] > S.close[i - 1] * 1.01);
+mk('gapDn1', 'ouverture en baisse de plus de 1 %', (S, i) => S.open[i] < S.close[i - 1] * 0.99);
+mk('gapUp4', 'ouverture en hausse de plus de 4 %', (S, i) => S.open[i] > S.close[i - 1] * 1.04);
+mk('gapDn4', 'ouverture en baisse de plus de 4 %', (S, i) => S.open[i] < S.close[i - 1] * 0.96);
+mk('far50up', 'prix > 12 % au-dessus de la moyenne 50', (S, i) => S.close[i] > S.sma50[i] * 1.12);
+mk('far50dn', 'prix > 12 % sous la moyenne 50', (S, i) => S.close[i] < S.sma50[i] * 0.88);
+mk('far200up', 'prix > 25 % au-dessus de la moyenne 200', (S, i) => S.close[i] > S.sma200[i] * 1.25);
+mk('far200dn', 'prix > 15 % sous la moyenne 200', (S, i) => S.close[i] < S.sma200[i] * 0.85);
+mk('near50', 'prix à moins de 2 % de la moyenne 50', (S, i) => Math.abs(S.close[i] / S.sma50[i] - 1) < 0.02);
+mk('near200', 'prix à moins de 3 % de la moyenne 200', (S, i) => Math.abs(S.close[i] / S.sma200[i] - 1) < 0.03);
+for (const v of [25, 35]) mk(`rsi<${v}b`, `RSI < ${v} (seuil ${v})`, (S, i) => S.rsi[i] < v);
+for (const v of [65, 75]) mk(`rsi>${v}b`, `RSI > ${v} (seuil ${v})`, (S, i) => S.rsi[i] > v);
+mk('rsiX30', 'RSI repasse au-dessus de 30', (S, i) => S.rsi[i] > 30 && S.rsi[i - 1] <= 30);
+mk('rsiX70', 'RSI repasse sous 70', (S, i) => S.rsi[i] < 70 && S.rsi[i - 1] >= 70);
+mk('rsiX50up', 'RSI franchit 50 à la hausse', (S, i) => S.rsi[i] > 50 && S.rsi[i - 1] <= 50);
+mk('rsiX50dn', 'RSI franchit 50 à la baisse', (S, i) => S.rsi[i] < 50 && S.rsi[i - 1] >= 50);
+mk('pxX20up', 'prix repasse au-dessus de la moyenne 20', (S, i) => S.close[i] > S.sma20[i] && S.close[i - 1] <= S.sma20[i - 1]);
+mk('pxX20dn', 'prix repasse sous la moyenne 20', (S, i) => S.close[i] < S.sma20[i] && S.close[i - 1] >= S.sma20[i - 1]);
+mk('pxX50up', 'prix repasse au-dessus de la moyenne 50', (S, i) => S.close[i] > S.sma50[i] && S.close[i - 1] <= S.sma50[i - 1]);
+mk('pxX50dn', 'prix repasse sous la moyenne 50', (S, i) => S.close[i] < S.sma50[i] && S.close[i - 1] >= S.sma50[i - 1]);
+mk('golden', 'croix dorée récente (moy. 50 > 200 depuis moins de 10 j)', (S, i) => S.sma50[i] > S.sma200[i] && S.sma50[i - 10] <= S.sma200[i - 10]);
+mk('death', 'croix de la mort récente (moy. 50 < 200 depuis moins de 10 j)', (S, i) => S.sma50[i] < S.sma200[i] && S.sma50[i - 10] >= S.sma200[i - 10]);
+mk('bb<0', 'sous la bande basse de Bollinger', (S, i) => S.bbPct[i] < 0);
+mk('bb>1', 'au-dessus de la bande haute de Bollinger', (S, i) => S.bbPct[i] > 1);
+mk('adxUp', 'ADX en hausse (tendance qui se renforce)', (S, i) => S.adx[i] > S.adx[i - 5] + 2);
+mk('adxDn', 'ADX en baisse (tendance qui s’essouffle)', (S, i) => S.adx[i] < S.adx[i - 5] - 2);
+mk('macdXup', 'MACD passe au positif', (S, i) => S.macdHist[i] > 0 && S.macdHist[i - 1] <= 0);
+mk('macdXdn', 'MACD passe au négatif', (S, i) => S.macdHist[i] < 0 && S.macdHist[i - 1] >= 0);
+mk('stochXup', 'stochastique repasse au-dessus de 20', (S, i) => S.stochK[i] > 20 && S.stochK[i - 1] <= 20);
+mk('stochXdn', 'stochastique repasse sous 80', (S, i) => S.stochK[i] < 80 && S.stochK[i - 1] >= 80);
+mk('4up', '4 séances haussières de suite', (S, i) => S.close[i] > S.close[i - 1] && S.close[i - 1] > S.close[i - 2] && S.close[i - 2] > S.close[i - 3] && S.close[i - 3] > S.close[i - 4]);
+mk('5down', '5 séances baissières de suite', (S, i) => S.close[i] < S.close[i - 1] && S.close[i - 1] < S.close[i - 2] && S.close[i - 2] < S.close[i - 3] && S.close[i - 3] < S.close[i - 4] && S.close[i - 4] < S.close[i - 5]);
+mk('abovePrevHigh', 'clôture au-dessus du plus haut de la veille', (S, i) => S.close[i] > S.high[i - 1]);
+mk('belowPrevLow', 'clôture sous le plus bas de la veille', (S, i) => S.close[i] < S.low[i - 1]);
+mk('nr7', 'séance la plus étroite des 7 derniers jours', (S, i) => { const r = S.high[i] - S.low[i]; for (let k = 1; k < 7; k++) if (S.high[i - k] - S.low[i - k] <= r) return false; return true; });
+mk('upperThird', 'clôture dans le tiers haut des 10 derniers jours', (S, i) => { const hi = rollMax(S, 10, 'high')[i]; const lo = rollMin(S, 10, 'low')[i]; return S.close[i] > lo + (hi - lo) * 0.67; });
+mk('lowerThird', 'clôture dans le tiers bas des 10 derniers jours', (S, i) => { const hi = rollMax(S, 10, 'high')[i]; const lo = rollMin(S, 10, 'low')[i]; return S.close[i] < lo + (hi - lo) * 0.33; });
+mk('volUp3', 'volume supérieur à la normale 3 jours de suite', (S, i) => S.volRatio[i] > 1.2 && S.volRatio[i - 1] > 1.2 && S.volRatio[i - 2] > 1.2);
+mk('atr<1%', 'très faible volatilité (ATR < 1 %)', (S, i) => S.atr[i] / S.close[i] < 0.01);
+mk('atr>5%', 'volatilité extrême (ATR > 5 %)', (S, i) => S.atr[i] / S.close[i] > 0.05);
+mk('s20up', 'moyenne 20 orientée à la hausse', (S, i) => S.sma20[i] > S.sma20[i - 5]);
+mk('s20dn', 'moyenne 20 orientée à la baisse', (S, i) => S.sma20[i] < S.sma20[i - 5]);
+mk('stack', 'moyennes alignées à la hausse (prix > 20 > 50 > 200)', (S, i) => S.close[i] > S.sma20[i] && S.sma20[i] > S.sma50[i] && S.sma50[i] > S.sma200[i]);
+mk('stackDn', 'moyennes alignées à la baisse (prix < 20 < 50 < 200)', (S, i) => S.close[i] < S.sma20[i] && S.sma20[i] < S.sma50[i] && S.sma50[i] < S.sma200[i]);
+mk('roc20pos', 'momentum 20 j positif', (S, i) => S.roc20[i] > 0);
+mk('roc20neg', 'momentum 20 j négatif', (S, i) => S.roc20[i] < 0);
+mk('roc60pos', 'momentum 60 j positif', (S, i) => S.roc60[i] > 0);
+mk('roc60neg', 'momentum 60 j négatif', (S, i) => S.roc60[i] < 0);
+
 export const ATOMS = atoms;
 const ATOM_BY_ID = new Map(atoms.map((a) => [a.id, a]));
 export const ATOM_COUNT = atoms.length;
@@ -154,17 +244,17 @@ export const keyOf = (g) => `${[...g.atoms].sort().join('&')}|${g.dir}|${g.stop}
 
 export function randomGenome() {
   const r = Math.random();
-  const k = r < 0.35 ? 1 : r < 0.8 ? 2 : 3;
+  const k = r < 0.2 ? 1 : r < 0.55 ? 2 : r < 0.88 ? 3 : 4;
   const set = new Set();
   while (set.size < k) set.add(pick(atoms).id);
-  return { atoms: [...set], dir: Math.random() < 0.7 ? 1 : -1, stop: pick(STOPS), target: pick(TARGETS), hold: pick(HOLDS) };
+  return { atoms: [...set], dir: Math.random() < 0.6 ? 1 : -1, stop: pick(STOPS), target: pick(TARGETS), hold: pick(HOLDS) };
 }
 
 export function mutate(g) {
   const c = { atoms: [...g.atoms], dir: g.dir, stop: g.stop, target: g.target, hold: g.hold };
   const r = Math.random();
   if (r < 0.3) c.atoms[Math.floor(Math.random() * c.atoms.length)] = pick(atoms).id;
-  else if (r < 0.45 && c.atoms.length < 3) c.atoms.push(pick(atoms).id);
+  else if (r < 0.45 && c.atoms.length < 4) c.atoms.push(pick(atoms).id);
   else if (r < 0.55 && c.atoms.length > 1) c.atoms.splice(Math.floor(Math.random() * c.atoms.length), 1);
   else if (r < 0.7) c.stop = pick(STOPS);
   else if (r < 0.85) c.target = pick(TARGETS);
@@ -176,7 +266,7 @@ export function mutate(g) {
 
 export function crossover(a, b) {
   const pool = [...new Set([...a.atoms, ...b.atoms])].sort(() => Math.random() - 0.5);
-  return { atoms: pool.slice(0, Math.min(3, Math.max(1, Math.round((a.atoms.length + b.atoms.length) / 2)))), dir: Math.random() < 0.5 ? a.dir : b.dir, stop: Math.random() < 0.5 ? a.stop : b.stop, target: Math.random() < 0.5 ? a.target : b.target, hold: Math.random() < 0.5 ? a.hold : b.hold };
+  return { atoms: pool.slice(0, Math.min(4, Math.max(1, Math.round((a.atoms.length + b.atoms.length) / 2)))), dir: Math.random() < 0.5 ? a.dir : b.dir, stop: Math.random() < 0.5 ? a.stop : b.stop, target: Math.random() < 0.5 ? a.target : b.target, hold: Math.random() < 0.5 ? a.hold : b.hold };
 }
 
 export const describe = (g) =>

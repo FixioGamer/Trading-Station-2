@@ -193,7 +193,7 @@ export const warrenDb = {
     if (!changed.length) return;
     if (calMemo.size > 5000) for (const k of [...calMemo.keys()].slice(0, 1500)) calMemo.delete(k);
 
-    const rows = changed.map((e) => ({
+    const rows = [...new Map(changed.map((e) => [e.id, e])).values()].map((e) => ({
       id: e.id, event_time: ts(e.time), currency: str(e.currency), country: str(e.country), title: str(e.raw ?? e.title), impact: str(e.impact),
       previous: str(e.previous), forecast: str(e.forecast), actual: str(e.actual), actual_source: str(e.actualSource),
     }));

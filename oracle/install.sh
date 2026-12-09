@@ -21,8 +21,8 @@ if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split("."
 fi
 # Caddy (HTTPS automatique)
 if ! command -v caddy >/dev/null; then
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy.gpg
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy.list >/dev/null
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
   sudo apt-get update -y && sudo apt-get install -y caddy
 fi
 
@@ -76,8 +76,10 @@ $DOMAIN {
 EOF
 
 # Pare-feu Ubuntu d'Oracle : ouvrir 80 et 443
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT || true
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT || true
+# Insérées AVANT la règle REJECT d'Oracle (position 5), sinon elles ne servent à rien
+sudo iptables -I INPUT 5 -p tcp --dport 80 -j ACCEPT || true
+sudo iptables -I INPUT 5 -p tcp --dport 443 -j ACCEPT || true
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent || true
 sudo netfilter-persistent save 2>/dev/null || true
 
 sudo systemctl daemon-reload

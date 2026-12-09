@@ -19,7 +19,7 @@
                                 getMarketStatus, currentFx, totalEquityOf, data: bot.data });
    ========================================================= */
 
-import { advise } from './Engine.mjs';
+import { advise } from './engine.mjs';
 import { fullScore, sentimentOf, fundamentalScore, CRYPTO_LINKED } from './scoring.mjs';
 import { getHeadlines } from './extras.mjs';
 import { getFinancials } from './financials.mjs';
@@ -299,6 +299,7 @@ export function startUserBots(app, auth, ctx) {
   /* ---------- indice Warren 0–100 (tous indicateurs + actualités + fondamentaux) ---------- */
 
   const scoreCache = new Map();
+  const tmo = (p, ms, fallback) => Promise.race([p, new Promise((resolve, reject) => setTimeout(() => (fallback === undefined ? reject(new Error('délai dépassé')) : resolve(fallback)), ms))]);
   app.get('/api/score', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const symbol = String(req.query.symbol || '').toUpperCase();
@@ -306,12 +307,12 @@ export function startUserBots(app, auth, ctx) {
     const hit = scoreCache.get(symbol);
     if (hit && Date.now() - hit.at < 60_000) return res.json(hit.body);
     try {
-      const daily = (await data.series(symbol, '1day', 700)).S;
+      const daily = (await tmo(data.series(symbol, '1day', 700), 20_000)).S;
       let hourly = null;
-      try { hourly = (await data.series(symbol, '1h', 300)).S; } catch { /* intraday absent */ }
+      try { hourly = (await tmo(data.series(symbol, '1h', 300), 8_000)).S; } catch { /* intraday absent */ }
       const [newsItems, finBody, marketItems] = await Promise.all([
-        getHeadlines('symbol', symbol).catch(() => []),
-        getFinancials(symbol).catch(() => null),
+        tmo(getHeadlines('symbol', symbol), 8_000, []).catch(() => []),
+        tmo(getFinancials(symbol), 8_000, null).catch(() => null),
         CRYPTO_LINKED.has(symbol) ? getHeadlines('markets').catch(() => []) : Promise.resolve([]),
       ]);
       const news = sentimentOf(newsItems);

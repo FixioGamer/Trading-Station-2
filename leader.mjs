@@ -9,12 +9,15 @@
    ========================================================= */
 
 import crypto from 'node:crypto';
+import os from 'node:os';
 
 const LEASE_SECONDS = 45;
-export const INSTANCE_ID = `${process.env.RENDER_INSTANCE_ID || process.env.FLY_MACHINE_ID || process.env.HOSTNAME || 'local'}-${crypto.randomBytes(3).toString('hex')}`;
+// Identifiant STABLE par machine : un serveur qui se relance (code 75) reprend tout de suite son propre bail,
+// au lieu de se prendre pour « un autre serveur » et de boucler. L'aléa n'est utilisé que pour les tests (WARREN_TEST_RANDOM_ID).
+export const INSTANCE_ID = `${process.env.RENDER_INSTANCE_ID || process.env.FLY_MACHINE_ID || process.env.HOSTNAME || os.hostname() || 'local'}${process.env.WARREN_TEST_RANDOM_ID ? '-' + crypto.randomBytes(3).toString('hex') : ''}`;
 
 /** Priorité : un serveur en ligne (Oracle, Render…) passe devant ton PC, qui reste en veille tant que l'autre tourne. */
-export const PRIORITY = Number(process.env.WARREN_PRIORITY ?? (process.env.RENDER || process.env.FLY_MACHINE_ID || process.env.PUBLIC_URL ? 10 : 0));
+export const PRIORITY = Number(process.env.WARREN_PRIORITY ?? (process.env.RENDER || process.env.FLY_MACHINE_ID ? 5 : process.env.PUBLIC_URL ? 10 : 0));
 export const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/+$/, '') || null;
 
 export async function ensureLeaderTable(pool) {

@@ -542,8 +542,9 @@ export function regimeOf(spyDaily) {
     name: bull ? 'haussier' : bear ? 'baissier' : 'neutre',
     volatile,
     atrPct: round(atrPct * 100, 2),
-    longBias: bull ? 1.1 : bear ? 0.8 : 1,
-    shortBias: bear ? 1.15 : bull ? 0.7 : 1,
+    // Biais structurel haussier (les marchés montent sur le long terme) sans interdire les ventes à découvert.
+    longBias: bull ? 1.2 : bear ? 0.9 : 1.08,
+    shortBias: bear ? 1.1 : bull ? 0.8 : 0.92,
     riskMult: volatile ? 0.7 : 1,
     maxLeverage: volatile || bear ? 1 : 3,
   };

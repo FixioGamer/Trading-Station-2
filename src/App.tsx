@@ -1857,6 +1857,49 @@ function App() {
     };
   }, [overlayInd, bars, activeTab, mainVersion]);
 
+  /* ---------- Ma position sur le graphique : prix d'achat, gain en direct, stop et objectif (comme TradingView) ---------- */
+
+  const posLinesRef = useRef<PriceLineHandle[]>([]);
+
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series || activeTab !== 'graphique') return;
+
+    for (const handle of posLinesRef.current) {
+      try {
+        series.removePriceLine(handle);
+      } catch {
+        // Ligne déjà supprimée avec l'ancien graphique.
+      }
+    }
+    posLinesRef.current = [];
+
+    const position = livePositions.find((p) => p.symbol === selectedAsset.symbol);
+    if (!position) return;
+
+    const pnl = fx > 0 ? positionPnL(position, fx) : 0;
+    const long = position.quantity > 0;
+    const color = pnl >= 0 ? THEME.up : THEME.down;
+    const sign = pnl >= 0 ? '+' : '−';
+    const lines: PriceLineHandle[] = [
+      series.createPriceLine({
+        price: position.averagePriceUSD,
+        color,
+        lineWidth: 2,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: `${long ? 'Achat' : 'Vente'} ${numberFormat(Math.abs(position.quantity))} · ${sign}${moneyEUR(Math.abs(pnl))}`,
+      }),
+    ];
+    if (position.stopLoss) {
+      lines.push(series.createPriceLine({ price: position.stopLoss, color: THEME.down, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'Stop-loss' }));
+    }
+    if (position.takeProfit) {
+      lines.push(series.createPriceLine({ price: position.takeProfit, color: THEME.up, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'Objectif' }));
+    }
+    posLinesRef.current = lines;
+  }, [livePositions, selectedAsset.symbol, activeTab, mainVersion, fx]);
+
   /* ---------- Supports et résistances (manuels) ---------- */
 
   useEffect(() => {
@@ -3611,12 +3654,23 @@ function App() {
                       return (
                         <tr key={position.symbol}>
                           <td>
-                            <strong>{position.symbol}</strong>
+                            <button
+                              type="button"
+                              className="pos-link"
+                              title="Voir le graphique avec mon prix d'achat"
+                              onClick={() => {
+                                const asset = ASSETS.find((item) => item.symbol === position.symbol);
+                                if (asset) selectAsset(asset);
+                              }}
+                            >
+                              <strong>{position.symbol}</strong>
+                              <span className="pos-name">{position.name || ASSETS.find((item) => item.symbol === position.symbol)?.name || ''}</span>
+                            </button>
                             <span className={`dir-tag ${position.quantity > 0 ? 'long' : 'short'}`}>
                               {position.quantity > 0 ? 'Long' : 'Short'}
                             </span>
                             <small className="cell-sub">
-                              {position.name} · depuis {formatDuration(clock - position.openedAt)}
+                              depuis {formatDuration(clock - position.openedAt)}
                             </small>
                           </td>
                           <td className="num">

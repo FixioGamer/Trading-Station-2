@@ -40,10 +40,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './Calendar.mjs';
+import { registerCalendar } from './calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
-import { startBot } from './Bot.mjs';
+import { startBot } from './bot.mjs';
 import { warrenDb } from './warrenstore.mjs';
 import { ensureLeaderTable, tryLead, releaseLead, leaderInfo, INSTANCE_ID } from './leader.mjs';
 import { startUserBots } from './userbots.mjs';
@@ -2472,6 +2472,7 @@ setInterval(async () => {
     if (now !== isPrimary) {
       console.warn(now ? 'Le leader précédent a disparu : redémarrage pour devenir leader avec un état à jour…' : 'Un serveur prioritaire (en ligne) a pris la main : ce serveur redémarre en veille.');
       await flushDirty();
+      if (now) await releaseLead(pool).catch(() => {}); // libère le bail : le serveur relancé le reprend aussitôt
       process.exit(75); // l'hébergeur (Docker / Render / Fly) relance le serveur automatiquement
     }
   } catch (error) {

@@ -46,7 +46,7 @@ type BotView = {
   pseudo: string;
   equity: number;
   cash: number;
-  positions: { symbol: string; quantity: number; averagePriceUSD: number; lastPriceUSD: number; leverage?: number; strategy?: string | null }[];
+  positions: { symbol: string; name?: string | null; quantity: number; averagePriceUSD: number; lastPriceUSD: number; leverage?: number; strategy?: string | null }[];
   trades: number;
   log: { t: number; symbol: string; action: string; reason: string }[];
   macro: { bias: number; reasons: string[]; imminent: EcoEvent | null };
@@ -65,6 +65,9 @@ type BotView = {
   stats?: CapitalStats;
   shadow?: { id: string; label: string; status: string; equity: number; returnPct: number; trades: number; open: number; winRate: number | null; profitFactor: number | null; avgR: number | null; maxDD: number }[];
   public?: boolean;
+  learning?: { conditions: number; genomesTested: number; simulations: number; mcPaths: number; trainings: number; library: number; backtesting: boolean; lastBacktest: number | null; crisisWindows: number; longSymbols: number; secondsTraining: number };
+  curve?: { t: number; e: number; b: number | null }[];
+  version?: string;
   initialCapital?: number;
   returnPct?: number;
   drawdown?: number;
@@ -500,8 +503,27 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                     </div>
                   )}
 
+
+                  {bot.public && (bot.curve?.length ?? 0) > 1 && <WarrenCurve points={bot.curve ?? []} />}
+
+                  {bot.public && bot.learning && (
+                    <>
+                      <h3>Apprentissage de Warren {bot.version ? `· ${bot.version}` : ''}</h3>
+                      <div className="bot-top four">
+                        <div><span className="muted">Combinaisons testées</span><strong>{bot.learning.genomesTested.toLocaleString('fr-FR')}</strong></div>
+                        <div><span className="muted">Simulations</span><strong>{bot.learning.simulations.toLocaleString('fr-FR')}</strong></div>
+                        <div><span className="muted">Conditions combinables</span><strong>{bot.learning.conditions}</strong></div>
+                        <div><span className="muted">Trajectoires Monte-Carlo</span><strong>{bot.learning.mcPaths.toLocaleString('fr-FR')}</strong></div>
+                      </div>
+                      <p className="muted cal-source">
+                        {bot.learning.trainings} entraînements · {bot.learning.library} stratégies retenues en bibliothèque · {bot.learning.crisisWindows} périodes de crise rejouées sur {bot.learning.longSymbols} valeurs · {Math.round(bot.learning.secondsTraining / 3600)} h de calcul
+                        {bot.learning.backtesting ? ' · entraînement en cours…' : ''}
+                      </p>
+                    </>
+                  )}
+
                   <p className="bot-note">
-                    {bot.public ? 'Vue publique : capital, positions et opérations clôturées de Warren. Les analyses et paramètres restent privés.' : bot.note}
+                    {bot.public ? 'Vue publique : capital, positions, ordres, courbe et apprentissage de Warren en direct. Les réglages internes restent privés.' : bot.note}
                     {bot.macro?.imminent && <> · Publication proche : {bot.macro?.imminent.title}.</>}
                   </p>
 
@@ -821,7 +843,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                     const pct = (p.lastPriceUSD / p.averagePriceUSD - 1) * 100 * Math.sign(p.quantity);
                     return (
                       <div className="cal-row bot-pos" key={p.symbol}>
-                        <span className="cal-title"><b>{p.symbol}</b>{p.quantity > 0 ? 'Achat' : 'Vente à découvert'} × {Math.abs(p.quantity)}{p.leverage && p.leverage > 1 ? ` · levier ×${Math.round(p.leverage)}` : ''}{p.strategy ? ` · ${p.strategy}` : ''}</span>
+                        <span className="cal-title"><b>{p.symbol}</b>{p.name ? <em className="pos-name"> {p.name} · </em> : null}{p.quantity > 0 ? 'Achat' : 'Vente à découvert'} × {Math.abs(p.quantity)}{p.leverage && p.leverage > 1 ? ` · levier ×${Math.round(p.leverage)}` : ''}{p.strategy ? ` · ${p.strategy}` : ''}</span>
                         <span className="cal-val">{usd.format(p.averagePriceUSD)}</span>
                         <span className="cal-val">{usd.format(p.lastPriceUSD)}</span>
                         <span className={`cal-val ${pct >= 0 ? 'pos' : 'neg'}`}>{pct >= 0 ? '+' : ''}{pct.toFixed(2)} %</span>
@@ -844,8 +866,8 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
                     </>
                   )}
 
-                  {!bot.public && <h3>Journal des décisions</h3>}
-                  {!bot.public && (bot.log?.length ?? 0) === 0 && <div className="empty">Aucune décision pour l’instant : le robot travaille pendant les séances de bourse.</div>}
+                  <h3>Journal des décisions</h3>
+                  {(bot.log?.length ?? 0) === 0 && <div className="empty">Aucune décision pour l’instant : le robot travaille pendant les séances de bourse.</div>}
                   {(bot.log ?? []).slice(0, 40).map((l) => (
                     <div className="bot-log" key={`${l.t}${l.symbol}${l.action}`}>
                       <span className="muted">{ago(l.t, now)}</span>
@@ -865,6 +887,34 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
         </div>
       </section>
     </>
+  );
+}
+
+
+/** Courbe d'évolution du capital de Warren (vue publique). */
+function WarrenCurve({ points }: { points: { t: number; e: number; b: number | null }[] }) {
+  const W = 640;
+  const H = 150;
+  const es = points.map((p) => p.e);
+  const lo = Math.min(...es);
+  const hi = Math.max(...es);
+  const span = Math.max(1, hi - lo);
+  const t0 = points[0].t;
+  const t1 = points[points.length - 1].t;
+  const x = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * (W - 8) + 4;
+  const y = (v: number) => H - 8 - ((v - lo) / span) * (H - 16);
+  const d = points.map((p, k) => `${k ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.e).toFixed(1)}`).join(' ');
+  const up = es[es.length - 1] >= es[0];
+  return (
+    <div className="warren-curve">
+      <h3>Évolution du capital de Warren</h3>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Courbe du capital de Warren">
+        <path d={d} fill="none" stroke={up ? 'var(--up, #2ebd85)' : 'var(--down, #f6465d)'} strokeWidth="2" />
+      </svg>
+      <div className="muted cal-source">
+        De {eur.format(es[0])} à {eur.format(es[es.length - 1])} · plus bas {eur.format(lo)} · plus haut {eur.format(hi)}
+      </div>
+    </div>
   );
 }
 

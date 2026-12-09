@@ -36,8 +36,8 @@ import crypto from 'node:crypto';
 import {
   STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, metricsOf, DEFAULT_COST_BPS, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './Engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
+} from './engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 import { getFinancials } from './financials.mjs';
 import { warrenDb } from './warrenstore.mjs';
@@ -264,9 +264,13 @@ export function startBot(ctx) {
 
   let libSeen = null;
   const fundView = new Map(); // dernières analyses fondamentales faites par Warren (affichées dans le centre admin)
+  let runSeq = 0;
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('délai dépassé')), ms))]);
   async function runBacktest() {
-    if (status.backtesting && Date.now() - (status.backtestStart ?? 0) < 25 * 60_000) return;
-    if (status.backtesting) tech('warn', 'Entraînement précédent bloqué depuis plus de 25 min : relancé.');
+    if (status.backtesting && Date.now() - (status.backtestStart ?? 0) < 20 * 60_000) return;
+    if (status.backtesting) tech('warn', 'Entraînement précédent bloqué depuis plus de 20 min : abandonné, un nouveau démarre.');
+    const myRun = ++runSeq;
+    const dead = () => myRun !== runSeq; // une relance a remplacé cet entraînement
     status.backtesting = true;
     status.backtestStart = Date.now();
     const t0 = Date.now();
@@ -329,9 +333,10 @@ export function startBot(ctx) {
       const trainList = [...coreUniverse, ...shuffled.slice(0, 140)];
 
       for (const symbol of trainList) {
+        if (dead()) return;
         let S;
         try {
-          S = (await data.series(symbol, '1day', 1500)).S;
+          S = (await withTimeout(data.series(symbol, '1day', 1500), 25_000)).S;
           fetched += 1;
         } catch (error) {
           tech('warn', `Données indisponibles pour ${symbol} : ${error.message}`);
@@ -346,7 +351,7 @@ export function startBot(ctx) {
 
         if (scalpList.includes(symbol)) {
           try {
-            const S5 = (await data.series(symbol, '5min', 4000)).S;
+            const S5 = (await withTimeout(data.series(symbol, '5min', 4000), 25_000)).S;
             if (S5.n > 600) {
               samples += S5.n;
               await lab('scalp', S5, null, DEFAULT_COST_BPS.intraday);
@@ -449,7 +454,7 @@ export function startBot(ctx) {
       // ---- Bibliothèque de stratégies : recherche de combinaisons de conditions (génomes), validées hors échantillon ----
       try {
         brain.hof = brain.hof ?? [];
-        const budgetMs = Number(process.env.WARREN_GENOME_SECONDS ?? 40) * 1000;
+        const budgetMs = Number(process.env.WARREN_GENOME_SECONDS ?? 60) * 1000;
         if (libSeries.length >= 30) {
           const shuf = [...libSeries].sort(() => Math.random() - 0.5);
           const half = Math.floor(shuf.length / 2);
@@ -470,6 +475,7 @@ export function startBot(ctx) {
           brain.hof = brain.hof.filter((h) => (h.ko ?? 0) < 3 || (h.ok ?? 1) / (h.runs ?? 1) > 0.5);
           // 2) nouvelles explorations : tirages aléatoires, mutations et croisements des meilleurs
           libSeen = libSeen ?? new Set();
+          if (libSeen.size > 3_000_000) libSeen.clear();
           while (Date.now() - tg < budgetMs) {
             for (let k = 0; k < 20; k++) {
               const r = Math.random();
@@ -616,7 +622,7 @@ export function startBot(ctx) {
       tech('error', `Entraînement interrompu : ${error.message}`);
       console.warn('Warren, simulation :', error.message);
     } finally {
-      status.backtesting = false;
+      if (myRun === runSeq) status.backtesting = false;
     }
   }
 
@@ -902,7 +908,7 @@ export function startBot(ctx) {
   }
 
   const holdMs = (strat, tf, hold) =>
-    strat === 'scalp' ? hold * 5 * 60_000 : tf === '1h' ? hold * 3600_000 * 1.4 : hold * 86400_000 * 1.5;
+    strat === 'scalp' ? hold * 5 * 60_000 : tf === '1h' ? hold * 3600_000 * 1.4 : hold * 86400_000 * 1.0;
 
   let rrAll = 0;
   let rrScalp = 0;
@@ -983,6 +989,32 @@ export function startBot(ctx) {
 
         // Durée maximale de la stratégie.
         if (now - o.t > holdMs(o.strat, o.tf, o.hold)) { close('Clôture (durée)', `Durée maximale de la stratégie « ${STRAT_LABEL[o.strat]} » atteinte.`); continue; }
+
+        // Sortie technique : Warren ne dépend pas seulement du stop et de l'objectif (souvent trop loin).
+        // Il solde quand ce qu'il attendait s'est produit, ou quand le scénario est invalidé.
+        try {
+          const Sd = (await data.series(symbol, '1day', 260)).S;
+          const j = Sd.n - 1;
+          const px = last;
+          const Rnow = ((px - pos.averagePriceUSD) * dir) / Math.max(1e-9, o.riskPx);
+          const ageDays = (now - o.t) / 86400_000;
+          const ema10 = (() => { let e = Sd.close[Math.max(0, j - 40)]; for (let k = Math.max(1, j - 39); k <= j; k++) e = Sd.close[k] * (2 / 11) + e * (9 / 11); return e; })();
+          const mr = o.strat === 'meanrev' || o.strat === 'volatility';
+          if (mr && ageDays >= 1 && ((dir > 0 && px >= Sd.sma20[j]) || (dir < 0 && px <= Sd.sma20[j])) && Rnow > 0) {
+            close('Clôture (retour à la moyenne)', `Le prix a rejoint la moyenne 20 jours (${Sd.sma20[j].toFixed(2)} $) : le retour à la moyenne attendu a eu lieu (${Rnow >= 0 ? '+' : ''}${round(Rnow, 1)} R).`); continue;
+          }
+          if (!mr && ageDays >= 1 && Rnow >= 0.8 && ((dir > 0 && px < ema10) || (dir < 0 && px > ema10))) {
+            close('Clôture (tendance essoufflée)', `Gain de ${round(Rnow, 1)} R protégé : le prix repasse ${dir > 0 ? 'sous' : 'au-dessus de'} sa moyenne exponentielle 10 jours (${ema10.toFixed(2)} $).`); continue;
+          }
+          if (ageDays >= 3 && Rnow < -0.5 && ((dir > 0 && px < Sd.sma20[j] && Sd.sma20[j] < Sd.sma20[j - 3]) || (dir < 0 && px > Sd.sma20[j] && Sd.sma20[j] > Sd.sma20[j - 3]))) {
+            close('Clôture (scénario invalidé)', `Le prix est ${dir > 0 ? 'sous' : 'au-dessus de'} une moyenne 20 jours qui tourne contre moi (${round(Rnow, 1)} R) : je coupe avant le stop.`); continue;
+          }
+          if (ageDays >= 5 && Math.abs(Rnow) < 0.3 && mins >= 900) {
+            close('Clôture (position qui stagne)', `Plus de ${Math.floor(ageDays)} jours sans mouvement utile (${round(Rnow, 1)} R) : je libère le capital.`); continue;
+          }
+        } catch {
+          // historique indisponible : les stops et la durée maximale restent actifs
+        }
 
         // Stop suiveur par paliers de risque (R).
         const R = ((last - pos.averagePriceUSD) * dir) / Math.max(1e-9, o.riskPx);
@@ -1120,7 +1152,8 @@ export function startBot(ctx) {
     for (;;) {
       const before = brain.trained;
       if (!isPrimary()) { await new Promise((r) => setTimeout(r, 15_000)); continue; }
-      await runBacktest();
+      await Promise.race([runBacktest(), new Promise((r) => setTimeout(r, 22 * 60_000))]);
+      if (status.backtesting && Date.now() - (status.backtestStart ?? 0) > 20 * 60_000) { tech('warn', 'Entraînement trop long : relancé.'); runSeq++; status.backtesting = false; }
       const failed = brain.trained === before;
       await new Promise((r) => setTimeout(r, failed ? 120_000 : TRAIN_PAUSE_MS));
     }
@@ -1225,6 +1258,7 @@ export function startBot(ctx) {
         drawdown: brain.peak ? round((1 - equity / brain.peak) * 100, 1) : 0,
         positions: account.portfolio.positions.map((p) => ({
           symbol: p.symbol,
+          name: p.name ?? null,
           quantity: p.quantity,
           averagePriceUSD: p.averagePriceUSD,
           lastPriceUSD: p.lastPriceUSD,
@@ -1241,6 +1275,25 @@ export function startBot(ctx) {
         log: (account.botLog ?? []).slice(0, 40),
         regime: status.regime,
         version: `V${brain.ver ?? 1}`,
+        learning: {
+          conditions: ATOM_COUNT,
+          genomesTested: brain.genomesTested ?? 0,
+          simulations: brain.simCount ?? 0,
+          mcPaths: brain.mcCount ?? 0,
+          trainings: brain.trained ?? 0,
+          library: (brain.hof ?? []).length,
+          backtesting: status.backtesting,
+          lastBacktest: brain.lastBacktest ?? null,
+          crisisWindows: WINDOWS.length,
+          longSymbols: longStatus.symbols,
+          secondsTraining: Math.round(brain.runSeconds ?? 0),
+        },
+        curve: (() => {
+          const log = Array.isArray(brain.equityLog) ? brain.equityLog : [];
+          const step = Math.max(1, Math.ceil(log.length / 400));
+          const pts = log.filter((_, k) => k % step === 0 || k === log.length - 1).map((p) => ({ t: p.t, e: p.e, b: p.b ?? null }));
+          return pts;
+        })(),
         universe: universe,
       };
     },
@@ -1268,6 +1321,7 @@ export function startBot(ctx) {
         cash: account.portfolio.cashEUR,
         positions: account.portfolio.positions.map((p) => ({
           symbol: p.symbol,
+          name: p.name ?? null,
           quantity: p.quantity,
           averagePriceUSD: p.averagePriceUSD,
           lastPriceUSD: p.lastPriceUSD,
