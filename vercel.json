@@ -1,9 +1,12 @@
-
 {
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "https://trading-station-2-3iz2.onrender.com/api/$1"
+      "source": "/api/:path*",
+      "destination": "https://REMPLACE-PAR-TON-DOMAINE.nip.io/api/:path*"
+    },
+    {
+      "source": "/healthz",
+      "destination": "https://REMPLACE-PAR-TON-DOMAINE.nip.io/healthz"
     }
   ]
 }

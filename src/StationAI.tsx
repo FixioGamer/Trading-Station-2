@@ -803,8 +803,8 @@ function WarrenIndex({ symbol }: { symbol: string }) {
       <span className="muted">Indice Warren sur {symbol} · 0 = pire, 50 = neutre, 100 = meilleur achat</span>
       <strong style={{ color }}>{data.score} / 100 · {data.label}</strong>
       <div className="wi-bar"><i style={{ left: `${data.score}%`, background: color }} /></div>
-      <details>
-        <summary className="muted">{data.components.length} indicateurs pris en compte (détail)</summary>
+      <details open>
+        <summary className="muted">{data.components.length} critères pris en compte : tendance, momentum, volume, valorisation, comptes, actualités… (détail)</summary>
         <ul className="ai-signals">
           {data.components.map((c) => (
             <li key={c.name}>
@@ -818,21 +818,6 @@ function WarrenIndex({ symbol }: { symbol: string }) {
         </ul>
         {data.missing.length > 0 && <p className="hint">Non pris en compte : {data.missing.join(' · ')}</p>}
       </details>
-    </div>
-  );
-}
-
-function Gauge({ score, tone }: { score: number; tone: Analysis['tone'] }) {
-  return (
-    <div className="ai-gauge">
-      <div className="ai-gauge-bar">
-        <i style={{ left: `${(score + 100) / 2}%` }} className={tone} />
-      </div>
-      <div className="ai-gauge-labels">
-        <span>Vente forte</span>
-        <span>Neutre</span>
-        <span>Achat fort</span>
-      </div>
     </div>
   );
 }
@@ -924,39 +909,9 @@ function AnalystPanel({
   if (error) return <div className="alert error">{error}</div>;
   if (!analysis) return <div className="ai-card muted">Pas assez de données pour analyser {symbol}.</div>;
 
-  const tint = analysis.tone === 'pos' ? 'var(--up)' : analysis.tone === 'neg' ? 'var(--down)' : 'var(--amber)';
-
   return (
     <div className="ai-stack">
       <WarrenIndex symbol={symbol} />
-      <div className="ai-card ai-verdict" style={{ borderColor: tint }}>
-        <span className="muted">Verdict sur {symbol} (bougies journalières)</span>
-        <strong style={{ color: tint }}>{analysis.verdict}</strong>
-        <span>
-          Score {analysis.score > 0 ? '+' : ''}
-          {analysis.score} / 100 · tendance {analysis.trend.toLowerCase()}
-        </span>
-        <Gauge score={analysis.score} tone={analysis.tone} />
-      </div>
-
-      <div className="ai-card">
-        <h4 className="ai-sub">Pourquoi ce verdict</h4>
-        <ul className="ai-signals">
-          {analysis.signals.map((signal) => (
-            <li key={signal.name}>
-              <b className={signal.points > 0 ? 'pos' : signal.points < 0 ? 'neg' : ''}>
-                {signal.points > 0 ? '+' : ''}
-                {signal.points}
-              </b>
-              <div>
-                <strong>{signal.name}</strong>
-                <span>{signal.text}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </div>
-
       <div className="ai-card">
         <h4 className="ai-sub">Niveaux à surveiller</h4>
         <div className="ai-grid">

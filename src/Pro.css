@@ -1421,3 +1421,16 @@ body {
 .fund-head{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;font-size:12.5px}
 .fund-why{font-size:11.5px;margin-top:3px}
 .crisis-row{display:grid;grid-template-columns:minmax(190px,2.4fr) repeat(7,minmax(58px,1fr))}
+.ref-chart{position:fixed;top:calc(var(--ticker-h, 0px) + 16px);left:2vw;right:2vw;bottom:16px;z-index:120;display:flex;flex-direction:column;gap:6px;width:auto;max-height:none;padding:18px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius);box-shadow:0 24px 60px rgba(0,0,0,.5)}
+.ref-chart .ref-head h2{font-size:24px}
+.ref-chart .ref-sub{font-size:16px}
+.ref-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.ref-head h2{margin:0 0 4px}
+.ref-sub{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;font-size:14px}
+.ref-sub .up{color:#2ebd85}.ref-sub .down{color:#f6465d}
+.ref-badge{font-size:11px;padding:2px 8px;border-radius:10px;border:1px solid #d8b46a;color:#d8b46a}
+.ref-periods{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.ref-periods .active{outline:1px solid #d8b46a}
+.ref-holder{flex:1 1 auto;min-height:320px;position:relative}
+.ref-note{font-size:11.5px;margin-top:8px}
+.ref-strip{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}

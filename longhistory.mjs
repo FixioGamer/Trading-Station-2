@@ -6,7 +6,7 @@
    ========================================================= */
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildSeries } from './Engine.mjs';
+import { buildSeries } from './engine.mjs';
 
 const DIR = path.resolve(process.env.WARREN_CACHE_DIR || './cache');
 const TTL = 7 * 24 * 3600_000;
@@ -38,11 +38,39 @@ export const WINDOW_BOUNDS = WINDOWS.map((w) => ({ ...w, t0: ts(w.from), t1: ts(
 
 const file = (s) => path.join(DIR, `long-${s}.json`);
 
+/** Source de secours : Stooq (CSV journalier, sans clé). */
+async function fetchStooq(symbol) {
+  const res = await fetch(`https://stooq.com/q/d/l/?s=${encodeURIComponent(symbol.toLowerCase().replace('-', '.'))}.us&i=d`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw new Error(`Stooq HTTP ${res.status}`);
+  const txt = await res.text();
+  const out = [];
+  for (const line of txt.split('\n').slice(1)) {
+    const [d, o, h, lo, c, v] = line.trim().split(',');
+    const t = Date.parse(`${d}T21:00:00Z`) / 1000;
+    if (!(t > 0)) continue;
+    const O = +o, H = +h, L = +lo, C = +c;
+    if (!(C > 0) || !(O > 0) || !(H > 0) || !(L > 0)) continue;
+    out.push({ time: t, open: O, high: H, low: L, close: C, volume: +v || 0 });
+  }
+  if (out.length < 500) throw new Error('Stooq : historique trop court');
+  return out;
+}
+
+async function fetchYahoo(symbol, host, attempt = 0) {
+  const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=max&interval=1d&includeAdjustedClose=true`;
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36', Accept: 'application/json' }, signal: AbortSignal.timeout(20_000) });
+  if (res.status === 429 && attempt < 2) { await new Promise((r) => setTimeout(r, 4000 * (attempt + 1))); return fetchYahoo(symbol, host, attempt + 1); }
+  if (!res.ok) throw new Error(`Yahoo HTTP ${res.status}`);
+  return res.json();
+}
+
 async function fetchOne(symbol) {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=max&interval=1d&includeAdjustedClose=true`;
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const j = await res.json();
+  let j;
+  try {
+    try { j = await fetchYahoo(symbol, 'query1.finance.yahoo.com'); } catch { j = await fetchYahoo(symbol, 'query2.finance.yahoo.com'); }
+  } catch (yahooError) {
+    try { return await fetchStooq(symbol); } catch (e2) { throw new Error(`${yahooError.message} / ${e2.message}`); }
+  }
   const r = j?.chart?.result?.[0];
   if (!r?.timestamp) throw new Error('aucune donnée');
   const q = r.indicators.quote[0];
@@ -65,7 +93,7 @@ export const longStatus = { symbols: 0, wanted: LONG_SYMBOLS.length, failed: [],
 
 /** Charge (disque puis réseau) les séries longues ; renvoie la liste de séries `buildSeries`. */
 export function loadLong(log = () => {}) {
-  if (loaded && Date.now() - longStatus.at < TTL) return Promise.resolve(loaded);
+  if (loaded && longStatus.at && Date.now() - longStatus.at < TTL) return Promise.resolve(loaded);
   if (loading) return loading;
   loading = (async () => {
     longStatus.running = true;
@@ -87,7 +115,7 @@ export function loadLong(log = () => {}) {
         }
         await new Promise((r) => setTimeout(r, 1500));
       }
-      if (candles) list.push(buildSeries(candles));
+      if (candles) { list.push(buildSeries(candles)); loaded = list; longStatus.symbols = list.length; }
     }
     loaded = list;
     longStatus.symbols = list.length;

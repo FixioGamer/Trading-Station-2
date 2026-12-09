@@ -56,6 +56,11 @@ const LIST = [
   { symbol: 'WTI', name: 'Pétrole WTI', group: 'macro', yahoo: 'CL=F', stooq: 'cl.f' },
   { symbol: 'BRENT', name: 'Pétrole Brent', group: 'macro', yahoo: 'BZ=F', stooq: 'lco.f' },
   { symbol: 'BTC', name: 'Bitcoin', group: 'macro', yahoo: 'BTC-USD', stooq: 'btcusd', td: 'BTC/USD', fmp: 'BTCUSD', av: ['BTC', 'USD'] },
+  { symbol: 'ETH', name: 'Ethereum', group: 'macro', yahoo: 'ETH-USD', stooq: 'ethusd' },
+  { symbol: 'SOL', name: 'Solana', group: 'macro', yahoo: 'SOL-USD' },
+  { symbol: 'SILVER', name: 'Argent', group: 'macro', yahoo: 'SI=F', stooq: 'si.f' },
+  { symbol: 'COPPER', name: 'Cuivre', group: 'macro', yahoo: 'HG=F', stooq: 'hg.f' },
+  { symbol: 'NATGAS', name: 'Gaz naturel', group: 'macro', yahoo: 'NG=F', stooq: 'ng.f' },
   // Valeurs françaises (Euronext Paris) : cours en euros, non négociables dans le simulateur
   ...[
     ['MC', 'LVMH'], ['TTE', 'TotalEnergies'], ['SAN', 'Sanofi'], ['AIR', 'Airbus'], ['OR', 'L’Oréal'],
@@ -123,9 +128,18 @@ const fetchers = {
     const r = data?.chart?.result?.[0];
     const meta = r?.meta;
     if (!meta || !(meta.regularMarketPrice > 0)) throw new Error('pas de cours');
-    const closes = (r.indicators?.quote?.[0]?.close ?? []).filter((v) => v > 0);
-    // Clôture précédente : avant-dernière clôture journalière si la séance du jour est en cours.
-    const prev = num(meta.chartPreviousClose) ?? (closes.length > 1 ? closes[closes.length - 2] : null);
+    // ATTENTION : meta.chartPreviousClose = clôture AVANT le début de la plage (il y a ~5 jours), pas celle de la veille.
+    // On prend donc la dernière clôture journalière dont la date est antérieure à celle du dernier cours.
+    const ts = r.timestamp ?? [];
+    const cl = r.indicators?.quote?.[0]?.close ?? [];
+    const off = Number(meta.gmtoffset) || 0;
+    const day = (t) => Math.floor((t + off) / 86400);
+    const lastDay = day(meta.regularMarketTime || ts[ts.length - 1] || 0);
+    let prev = null;
+    for (let i = ts.length - 1; i >= 0; i--) {
+      if (cl[i] > 0 && day(ts[i]) < lastDay) { prev = cl[i]; break; }
+    }
+    if (prev == null) prev = num(meta.previousClose) ?? null;
     return { price: meta.regularMarketPrice, prevClose: prev, at: (meta.regularMarketTime ?? 0) * 1000, currency: meta.currency, state: meta.marketState };
   },
 
@@ -235,9 +249,55 @@ async function refresh() {
   }
 }
 
+
+/* ----- GRAPHIQUES des instruments de référence (consultation seule, non négociables) ----- */
+const RANGES = {
+  '5min': ['5m', '5d'], '15min': ['15m', '1mo'], '1h': ['60m', '3mo'], '1day': ['1d', '5y'], '1week': ['1wk', '15y'], '1month': ['1mo', 'max'],
+};
+const histCache = new Map();
+
+async function yahooHistory(yahoo, interval) {
+  const [iv, range] = RANGES[interval];
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahoo)}?range=${range}&interval=${iv}`;
+  const res = await getJson(url, {}, 12000);
+  const j = await res.json();
+  const r = j?.chart?.result?.[0];
+  if (!r?.timestamp) throw new Error('aucune donnée');
+  const q = r.indicators.quote[0];
+  const out = [];
+  for (let i = 0; i < r.timestamp.length; i++) {
+    if (!(q.close[i] > 0) || !(q.open[i] > 0)) continue;
+    out.push({ time: r.timestamp[i], open: q.open[i], high: q.high[i], low: q.low[i], close: q.close[i], volume: q.volume?.[i] || 0 });
+  }
+  return { candles: out, currency: r.meta?.currency ?? null, name: r.meta?.shortName ?? null };
+}
+
 export function registerIndices(app) {
   setTimeout(() => void refresh().catch(() => {}), 1000).unref();
   setInterval(() => void refresh().catch(() => {}), 20_000).unref();
+
+
+  app.get('/api/indices/history', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const symbol = String(req.query.symbol || '');
+    const interval = String(req.query.interval || '1day');
+    const def = LIST.find((c) => c.symbol === symbol);
+    if (!def || !RANGES[interval]) return res.status(400).json({ error: 'Instrument ou période inconnus.' });
+    const key = `${symbol}|${interval}`;
+    const hit = histCache.get(key);
+    const ttl = interval === '5min' || interval === '15min' ? 30_000 : 120_000;
+    if (hit && Date.now() - hit.at < ttl) return res.json(hit.body);
+    try {
+      if (!usable('yahoo')) throw new Error('Yahoo temporairement indisponible');
+      const h = await yahooHistory(def.yahoo, interval);
+      const body = { symbol, name: def.name, interval, currency: def.currency ?? h.currency ?? 'USD', tradable: false, candles: h.candles };
+      histCache.set(key, { at: Date.now(), body });
+      res.json(body);
+    } catch (error) {
+      if (hit) return res.json(hit.body); // ancien graphique plutôt que rien
+      res.status(502).json({ error: `Graphique indisponible : ${error.message}` });
+    }
+  });
 
   app.get('/api/indices', async (req, res) => {
     res.set('Cache-Control', 'no-store');

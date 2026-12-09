@@ -40,10 +40,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './Calendar.mjs';
+import { registerCalendar } from './calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
-import { startBot } from './Bot.mjs';
+import { startBot } from './bot.mjs';
 import { warrenDb } from './warrenstore.mjs';
 import { ensureLeaderTable, tryLead, releaseLead, leaderInfo, INSTANCE_ID } from './leader.mjs';
 import { startUserBots } from './userbots.mjs';
@@ -85,13 +85,37 @@ app.use(
 );
 app.use(express.json({ limit: '300kb' }));
 
-// Rôle de ce serveur : leader (il fait trader Warren et écrit les comptes) ou veille (lecture seule).
+// Rôle de ce serveur : leader (il fait trader Warren et écrit les comptes) ou veille.
+// Un serveur en veille ne perd pas les requêtes : tout ce qui touche aux comptes (connexion, ordres, classement, Warren)
+// est relayé au leader quand son adresse publique (PUBLIC_URL) est connue ; les cours et graphiques sont servis localement.
 let isPrimary = true;
-app.use((req, res, next) => {
-  if (isPrimary || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-  res.status(503).json({ error: 'Ce serveur est en veille : un autre serveur fait trader Warren. Utilise l’adresse principale (hébergeur).' });
+let leaderUrl = null;
+const ACCOUNT_GET = (p) => p === '/api/state' || p === '/api/leaderboard' || p === '/api/bot' || p.startsWith('/api/bot/');
+app.use(async (req, res, next) => {
+  if (isPrimary || !req.path.startsWith('/api/')) return next();
+  const readOnly = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  if (readOnly && !ACCOUNT_GET(req.path)) return next();
+  if (req.method === 'OPTIONS') return next();
+  if (!leaderUrl || req.get('x-relayed-by')) {
+    if (readOnly) return next(); // lecture sur l'image des comptes rechargée depuis la base
+    return res.status(503).json({ error: 'Ce serveur est en veille : le serveur principal est occupé ou injoignable. Réessaie dans quelques secondes.' });
+  }
+  try {
+    const headers = { 'x-relayed-by': INSTANCE_ID };
+    for (const h of ['content-type', 'x-pseudo', 'x-pin', 'accept']) if (req.get(h)) headers[h] = req.get(h);
+    const init = { method: req.method, headers, signal: AbortSignal.timeout(20_000) };
+    if (!readOnly && req.body !== undefined) init.body = JSON.stringify(req.body);
+    const r = await fetch(leaderUrl + req.originalUrl, init);
+    res.status(r.status);
+    const ct = r.headers.get('content-type');
+    if (ct) res.set('content-type', ct);
+    res.send(Buffer.from(await r.arrayBuffer()));
+  } catch (error) {
+    if (readOnly) return next();
+    res.status(503).json({ error: `Serveur principal injoignable (${error.message}). Réessaie dans quelques secondes.` });
+  }
 });
-app.get('/healthz', (_req, res) => res.json({ ok: true, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID, uptime: Math.round(process.uptime()) }));
+app.get('/healthz', (_req, res) => res.json({ ok: true, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID, uptime: Math.round(process.uptime()), storage: pool ? 'postgres' : 'fichiers (temporaire)', accounts: accounts.size }));
 
 /* ---------------------------------------------------------
    INSTRUMENTS
@@ -2360,6 +2384,9 @@ console.log(isPrimary
   ? `Rôle : LEADER (${INSTANCE_ID}) : ce serveur fait trader et entraîner Warren.`
   : `Rôle : VEILLE (${INSTANCE_ID}) : un autre serveur est leader (ou WARREN_ROLE=standby). Ce serveur ne trade pas et n'écrit rien.`);
 await loadAccounts();
+if (!pool && (process.env.RENDER || process.env.NODE_ENV === 'production' || process.env.PUBLIC_URL)) {
+  console.error('⚠️  ATTENTION : aucune base PostgreSQL (DATABASE_URL absente). Les comptes sont gardés dans des fichiers temporaires et SERONT PERDUS à chaque redémarrage ou mise à jour du serveur. Ajoute DATABASE_URL dans les variables du serveur.');
+}
 
 const bot = startBot({
   accounts, dirty, quoteCache, freshAccount, processAccount, newId, loadHistory,
@@ -2424,11 +2451,26 @@ await refreshFx();
 setInterval(() => void flushDirty(), 3000);
 
 // Bail de leader : renouvelée toutes les 15 s. Un changement de rôle impose un redémarrage (l'état en mémoire n'est plus à jour).
+async function refreshLeaderUrl() {
+  if (isPrimary || !pool) { leaderUrl = null; return; }
+  try {
+    const info = await leaderInfo(pool);
+    leaderUrl = info && info.alive && info.holder !== INSTANCE_ID && info.url ? info.url : null;
+  } catch { /* on garde la valeur précédente */ }
+}
+await refreshLeaderUrl();
+// Serveur en veille : image des comptes rechargée depuis la base toutes les 10 s (classement, Warren et portefeuilles à jour).
+setInterval(() => {
+  if (isPrimary || !pool) return;
+  void refreshLeaderUrl();
+  void loadAccounts().catch((error) => console.warn('Rechargement des comptes :', error.message));
+}, 10_000).unref();
+
 setInterval(async () => {
   try {
     const now = await tryLead(pool);
     if (now !== isPrimary) {
-      console.warn(now ? 'Le leader précédent a disparu : redémarrage pour devenir leader avec un état à jour…' : 'Rôle de leader perdu : arrêt pour éviter tout conflit.');
+      console.warn(now ? 'Le leader précédent a disparu : redémarrage pour devenir leader avec un état à jour…' : 'Un serveur prioritaire (en ligne) a pris la main : ce serveur redémarre en veille.');
       await flushDirty();
       process.exit(75); // l'hébergeur (Docker / Render / Fly) relance le serveur automatiquement
     }

@@ -36,8 +36,8 @@ import crypto from 'node:crypto';
 import {
   STRATEGIES, SWING_STRATEGIES, buildSeries, simulate, precompute, metricsOf, DEFAULT_COST_BPS, statsOf, monteCarlo, regimeOf, sectorOf,
   createData, nyMinutes, clamp, round,
-} from './Engine.mjs';
-import { loadCalendar, loadEarnings, macroState, earningsState } from './Calendar.mjs';
+} from './engine.mjs';
+import { loadCalendar, loadEarnings, macroState, earningsState } from './calendar.mjs';
 import { getHeadlines } from './extras.mjs';
 import { getFinancials } from './financials.mjs';
 import { warrenDb } from './warrenstore.mjs';
@@ -265,8 +265,10 @@ export function startBot(ctx) {
   let libSeen = null;
   const fundView = new Map(); // dernières analyses fondamentales faites par Warren (affichées dans le centre admin)
   async function runBacktest() {
-    if (status.backtesting) return;
+    if (status.backtesting && Date.now() - (status.backtestStart ?? 0) < 25 * 60_000) return;
+    if (status.backtesting) tech('warn', 'Entraînement précédent bloqué depuis plus de 25 min : relancé.');
     status.backtesting = true;
+    status.backtestStart = Date.now();
     const t0 = Date.now();
     tech('info', 'Entraînement : début (validation walk-forward, frais et glissement inclus).');
     void loadLong((m) => tech('info', m)).catch((e) => tech('warn', `Historique long indisponible : ${e.message}`));
@@ -523,6 +525,9 @@ export function startBot(ctx) {
       // ---- Tests de crise sur 20 à 30 ans d'historique (2000, 2008, 2011, 2015, 2018, Covid, 2022) ----
       try {
         const long = getLong();
+        const tCrisis = Date.now();
+        const over = () => Date.now() - tCrisis > 150_000; // budget : le serveur doit rester réactif
+        if (!long?.length) tech('warn', `Tests de crise : historique long pas encore chargé (${longStatus.symbols}/${longStatus.wanted}${longStatus.failed.length ? `, échecs : ${longStatus.failed.slice(0, 3).join(', ')}` : ''}). Ils auront lieu au prochain entraînement.`);
         if (long?.length) {
           const merge = (acc, b) => { for (const k of Object.keys(b)) (acc[k] ??= []).push(...b[k]); };
           // stratégies classiques : une fois par heure au plus
@@ -531,6 +536,8 @@ export function startBot(ctx) {
             for (const strat of SWING_STRATEGIES) {
               const acc = {};
               for (const S of long) {
+                if (over()) break;
+                await new Promise((resolve) => setImmediate(resolve));
                 const trades = simulate(S, strat, brain.strat[strat].minSig, 210, { sigs: precompute(S, strat), stopMul: brain.strat[strat].stopMul ?? 1, targetMul: brain.strat[strat].targetMul ?? 1, holdMul: brain.strat[strat].holdMul ?? 1, costBps: DEFAULT_COST_BPS.daily });
                 sims += trades.length;
                 merge(acc, bucketTrades(S, trades));
@@ -545,7 +552,10 @@ export function startBot(ctx) {
           for (const h of (brain.hof ?? []).slice(0, 25)) {
             if (h.crisis && h.crisisAt && Date.now() - h.crisisAt < 6 * 3600_000) continue;
             const acc = {};
+            if (over()) break;
             for (const S of long) {
+              if (over()) break;
+              await new Promise((resolve) => setImmediate(resolve));
               const trades = simulate(S, 'trend', 0.5, 210, { sigs: sigsOf(S, h.g), costBps: DEFAULT_COST_BPS.daily });
               sims += trades.length;
               merge(acc, bucketTrades(S, trades));
@@ -1074,7 +1084,8 @@ export function startBot(ctx) {
         const byMargin = (equity * MAX_MARGIN_PCT * leverage) / (entry * fx);
         const byCash = (account.portfolio.cashEUR * 0.9 * leverage) / (entry * fx);
         const qty = Math.floor(Math.min(byRisk, byMargin, byCash));
-        if (qty < 1) continue;
+        const notionalEUR = qty * entry * fx;
+        if (qty < 1 || notionalEUR < Math.max(300, equity * 0.003)) continue; // micro-position : les frais minimum la rendraient absurde
 
         const stop = entry - c.dir * riskPx;
         const target = entry + c.dir * c.targetATR * c.atr;
@@ -1085,7 +1096,7 @@ export function startBot(ctx) {
         log(
           symbol,
           `${c.dir > 0 ? 'Achat' : 'Vente à découvert'} ${qty} ×${leverage}`,
-          `${earningsPlay ? 'PARI SUR LES RÉSULTATS · ' : ''}${STRAT_LABEL[c.strat]} (${c.tf}), conviction ${round(c.adj, 2)} : ${c.why.slice(0, 4).join(' · ')}. Stop ${stop.toFixed(2)} · objectif ${target.toFixed(2)}.`,
+          `${earningsPlay ? 'PARI SUR LES RÉSULTATS · ' : ''}${STRAT_LABEL[c.strat]} (${c.tf}), conviction ${round(c.adj, 2)} : ${c.why.slice(0, 4).join(' · ')}. Stop ${stop.toFixed(2)} · objectif ${target.toFixed(2)}. Position ${Math.round(notionalEUR).toLocaleString('fr-FR')} € (${round((notionalEUR / equity) * 100, 1)} % du capital), risque ${Math.round(riskEUR)} €.`,
         );
       }
 
@@ -1218,14 +1229,18 @@ export function startBot(ctx) {
           averagePriceUSD: p.averagePriceUSD,
           lastPriceUSD: p.lastPriceUSD,
           leverage: p.leverage ?? 1,
+          strategy: STRAT_LABEL[brain.open[p.symbol]?.strat] ?? null,
+          openedAt: brain.open[p.symbol]?.t ?? null,
         })),
         trades: n,
         closed,
         winRate: n ? round((wins / n) * 100, 0) : null,
         stats: capitalStats(),
         lastRun: status.lastRun,
-        note: '',
-        log: [],
+        note: status.note ?? '',
+        log: (account.botLog ?? []).slice(0, 40),
+        regime: status.regime,
+        version: `V${brain.ver ?? 1}`,
         universe: universe,
       };
     },

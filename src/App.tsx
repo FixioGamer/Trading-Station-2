@@ -103,7 +103,8 @@ import {
   type Notice,
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
-import { useIndices, formatLevel } from './useIndices';
+import { useIndices, formatLevel, type IndexQuote } from './useIndices';
+import RefChart from './refcharts';
 import { Logo } from './logo';
 import './App.css';
 
@@ -641,6 +642,7 @@ function App() {
   const [quoteCache, setQuoteCache] = useState<Record<string, QuoteSnapshot>>({});
   const [indexFactors, setIndexFactors] = useState<Record<string, IndexFactor>>({});
   const liveIndices = useIndices();
+  const [refQuote, setRefQuote] = useState<IndexQuote | null>(null);
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
 
   const [chartData, setChartData] = useState<{ key: string; bars: Candle[] }>({
@@ -1244,7 +1246,7 @@ function App() {
      ======================================================= */
 
   useEffect(() => {
-    if (activeTab !== 'classement' || !accountReady) return;
+    if (activeTab !== 'classement') return;
 
     let stopped = false;
 
@@ -1273,7 +1275,7 @@ function App() {
       stopped = true;
       window.clearInterval(id);
     };
-  }, [activeTab, accountReady, lbPeriod]);
+  }, [activeTab, lbPeriod]);
 
   /* =======================================================
      COURS : lus depuis le cache du serveur
@@ -2881,8 +2883,7 @@ function App() {
               <div>
                 <h1>Marchés</h1>
                 <p className="page-sub">
-                  Les niveaux des indices sont estimés à partir des ETF (SPY × 10, etc.) : la
-                  variation en % est fiable, le niveau est approximatif.
+                  Clique sur un indice, l’or, le Bitcoin… pour voir son graphique. Les instruments marqués « non négociables » sont en consultation seule.
                 </p>
               </div>
 
@@ -2903,9 +2904,8 @@ function App() {
                         type="button"
                         key={k}
                         className="index-tile"
-                        disabled={!asset}
-                        title={`${q.name} · ${q.source}${q.delayed ? ' (différé)' : ''}${asset ? ` · cliquer pour trader ${q.etf}` : ' · indice de référence, non négociable'}`}
-                        onClick={() => asset && selectAsset(asset)}
+                        title={`${q.name} · ${q.source}${q.delayed ? ' (différé)' : ''}${asset ? ` · cliquer pour trader ${q.etf}` : ' · indice de référence, non négociable : cliquer pour voir le graphique'}`}
+                        onClick={() => (asset ? selectAsset(asset) : setRefQuote(q))}
                       >
                         <span className="index-name">{q.name}</span>
                         <LivePrice value={q.price} format={() => formatLevel(q)} />
@@ -2930,6 +2930,26 @@ function App() {
                     );
                   })}
             </div>
+
+            {liveIndices.ok && (
+              <>
+                <h3 className="ref-title">Matières premières, crypto, devises et taux <small className="muted">· consultation seule, non négociables</small></h3>
+                <div className="index-strip ref-strip">
+                  {['GOLD', 'SILVER', 'WTI', 'BRENT', 'COPPER', 'NATGAS', 'BTC', 'ETH', 'SOL', 'EURUSD', 'DXY', 'US10Y', 'COMP', 'SX5E', 'HSI'].flatMap((k) => {
+                    const q = liveIndices.bySymbol[k];
+                    if (!q) return [];
+                    return [
+                      <button type="button" key={k} className="index-tile" title={`${q.name} · ${q.source}${q.delayed ? ' (différé)' : ''} · non négociable : cliquer pour voir le graphique`} onClick={() => setRefQuote(q)}>
+                        <span className="index-name">{q.name}</span>
+                        <LivePrice value={q.price} format={() => formatLevel(q)} />
+                        <span className={signClass(q.changePct ?? undefined)}>{q.changePct === null ? '—' : arrowPercent(q.changePct)}</span>
+                      </button>,
+                    ];
+                  })}
+                </div>
+              </>
+            )}
+            {refQuote && <RefChart quote={liveIndices.bySymbol[refQuote.symbol] ?? refQuote} onClose={() => setRefQuote(null)} />}
 
             <div className="panel pad">
               <div className="toolbar">
