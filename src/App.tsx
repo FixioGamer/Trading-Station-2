@@ -563,6 +563,17 @@ function LoginScreen({
    APPLICATION
    ========================================================= */
 
+/** Symbole + nom de l'entreprise, cliquable : ouvre le graphique avec le prix d'achat. */
+function SymbolLink({ symbol, name, onOpen }: { symbol: string; name?: string; onOpen: (symbol: string) => void }) {
+  const full = name && name !== symbol ? name : ASSETS.find((item) => item.symbol === symbol)?.name ?? '';
+  return (
+    <button type="button" className="pos-link" title="Voir le graphique avec mon prix d'achat" onClick={() => onOpen(symbol)}>
+      <strong>{symbol}</strong>
+      {full && <span className="pos-name">{full}</span>}
+    </button>
+  );
+}
+
 function App() {
   /* ---------- colonne d'ordres : suit la page, sans défilement séparé ---------- */
 
@@ -2023,6 +2034,11 @@ function App() {
   /* =======================================================
      ACTIONS
      ======================================================= */
+
+  function openChartOf(symbol: string) {
+    const asset = ASSETS.find((item) => item.symbol === symbol);
+    if (asset) selectAsset(asset);
+  }
 
   function selectAsset(asset: Asset) {
     setSelectedAsset(asset);
@@ -3842,7 +3858,7 @@ function App() {
                         {pendingOrders.map((order) => (
                           <tr key={order.id}>
                             <td>
-                              <strong>{order.symbol}</strong>
+                              <SymbolLink symbol={order.symbol} name={order.name} onOpen={openChartOf} />
                             </td>
                             <td className={order.side === 'ACHAT' ? 'pos' : 'neg'}>{order.side}</td>
                             <td>{order.type}</td>
@@ -3899,7 +3915,7 @@ function App() {
                           <tr key={order.id}>
                             <td>{order.createdAt}</td>
                             <td>
-                              <strong>{order.symbol}</strong>
+                              <SymbolLink symbol={order.symbol} name={order.name} onOpen={openChartOf} />
                               {order.note && <small className="cell-sub">{order.note}</small>}
                             </td>
                             <td className={order.side === 'ACHAT' ? 'pos' : 'neg'}>{order.side}</td>

@@ -278,6 +278,11 @@ export function startBot(ctx) {
 
   let libSeen = null;
   const fundView = new Map(); // dernières analyses fondamentales faites par Warren (affichées dans le centre admin)
+  /** Warren cède la place aux visiteurs : dès qu'une requête de l'application date de moins de 15 s, il ne calcule plus que par petits morceaux espacés. */
+  const politeYield = () => {
+    const busy = Date.now() - (globalThis.__lastUserHit ?? 0) < 15_000;
+    return new Promise((resolve) => (busy ? setTimeout(resolve, 300) : setImmediate(resolve)));
+  };
   let runSeq = 0;
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('délai dépassé')), ms))]);
   async function runBacktest() {
@@ -348,6 +353,7 @@ export function startBot(ctx) {
 
       for (const symbol of trainList) {
         if (dead()) return;
+        await politeYield();
         let S;
         try {
           S = (await withTimeout(data.series(symbol, '1day', 1500), 25_000)).S;
@@ -480,6 +486,7 @@ export function startBot(ctx) {
           const simsOf = (e) => e.trades;
           // 1) les génomes déjà retenus sont re-testés sur de NOUVEAUX échantillons : ils doivent continuer à réussir
           for (const h of brain.hof) {
+            await politeYield(); // laisse le serveur répondre aux visiteurs
             const e = evalGenome(h.g, setB, DEFAULT_COST_BPS.daily);
             sims += simsOf(e);
             h.runs = (h.runs ?? 1) + 1;
@@ -489,9 +496,10 @@ export function startBot(ctx) {
           brain.hof = brain.hof.filter((h) => (h.ko ?? 0) < 3 || (h.ok ?? 1) / (h.runs ?? 1) > 0.5);
           // 2) nouvelles explorations : tirages aléatoires, mutations et croisements des meilleurs
           libSeen = libSeen ?? new Set();
-          if (libSeen.size > 3_000_000) libSeen.clear();
+          if (libSeen.size > 600_000) libSeen.clear();
           while (Date.now() - tg < budgetMs) {
-            for (let k = 0; k < 20; k++) {
+            await politeYield(); // un calcul de quelques millisecondes, puis on rend la main
+            for (let k = 0; k < 3; k++) {
               const r = Math.random();
               let g;
               if (brain.hof.length >= 2 && r < 0.25) g = crossover(brain.hof[Math.floor(Math.random() * brain.hof.length)].g, brain.hof[Math.floor(Math.random() * brain.hof.length)].g);
@@ -557,7 +565,7 @@ export function startBot(ctx) {
               const acc = {};
               for (const S of long) {
                 if (over()) break;
-                await new Promise((resolve) => setImmediate(resolve));
+                await politeYield();
                 const trades = simulate(S, strat, brain.strat[strat].minSig, 210, { sigs: precompute(S, strat), stopMul: brain.strat[strat].stopMul ?? 1, targetMul: brain.strat[strat].targetMul ?? 1, holdMul: brain.strat[strat].holdMul ?? 1, costBps: DEFAULT_COST_BPS.daily });
                 sims += trades.length;
                 merge(acc, bucketTrades(S, trades));
@@ -575,7 +583,7 @@ export function startBot(ctx) {
             if (over()) break;
             for (const S of long) {
               if (over()) break;
-              await new Promise((resolve) => setImmediate(resolve));
+              await politeYield();
               const trades = simulate(S, 'trend', 0.5, 210, { sigs: sigsOf(S, h.g), costBps: DEFAULT_COST_BPS.daily });
               sims += trades.length;
               merge(acc, bucketTrades(S, trades));
@@ -747,7 +755,7 @@ export function startBot(ctx) {
     // Bibliothèque : stratégies composées validées hors échantillon (au moins 2 confirmations), déclenchées sur la dernière barre.
     for (const h of (brain.hof ?? []).filter((x) => (x.ok ?? 0) >= 2 && !(x.crisisScore != null && x.crisisScore < -0.15)).slice(0, 15)) {
       try {
-        if (firesNow(D, h.g)) cands.push({ strat: 'lib', tf: '1day', sig: h.g.dir * 0.7, why: [describeGenome(h.g), `validée hors échantillon (${h.stats?.a >= 0 ? '+' : ''}${h.stats?.a}/${h.stats?.b} R par trade)`], stopATR: h.g.stop, targetATR: h.g.target, hold: h.g.hold, S: D });
+        if (firesNow(D, h.g)) cands.push({ strat: 'lib', tf: '1day', sig: h.g.dir * 0.7, why: [describeGenome(h.g), `validée hors échantillon (${h.stats?.a >= 0 ? '+' : ''}${h.stats?.a}/${h.stats?.b} R par trade)`], stopATR: h.g.stop, targetATR: h.g.target, hold: h.g.hold, robust: h.robust ?? null, S: D });
       } catch {
         // condition non calculable sur cette valeur : ignorée
       }
@@ -792,6 +800,20 @@ export function startBot(ctx) {
       const mult = STATUS_MULT[brain.strat[c.strat].status ?? 'simulation'] ?? 0.85;
       if (!mult) continue; // stratégie suspendue ou abandonnée : aucune entrée
       let adj = Math.abs(c.sig) * mult * clamp(brain.strat[c.strat].w, 0.1, 2) * (dir > 0 ? ctxm.regime.longBias : ctxm.regime.shortBias);
+      // Tests de crise (2000, 2008, 2011, 2015, 2018, 2020, 2022…) : une stratégie qui s'effondre en crise est freinée quand le marché est
+      // baissier ou volatil ; une stratégie qui a tenu pendant les krachs est renforcée.
+      if (ctxm.regime.name === 'baissier' || ctxm.regime.volatile) {
+        if (c.strat === 'lib') {
+          if (c.robust === true) adj *= 1.15;
+          else if (c.robust === false) adj *= 0.75;
+        } else {
+          const cr = (brain.crisis?.[c.strat] ?? []).filter((w) => w.kind === 'crise' && w.n >= 15 && w.r != null);
+          if (cr.length >= 3) {
+            const m = cr.reduce((x, w) => x + w.r, 0) / cr.length;
+            adj *= m < -0.05 ? 0.8 : m > 0.05 ? 1.1 : 1;
+          }
+        }
+      }
 
       // Actualités : un titre contraire pénalise, un titre favorable renforce.
       if (c.strat !== 'event') {
@@ -946,8 +968,8 @@ export function startBot(ctx) {
       }
 
       const market = getMarketStatus(now);
-      if (!market.tradable) {
-        status.note = status.backtesting ? 'Marché fermé : Warren s’entraîne sur l’historique.' : 'Marché fermé : Warren révise ses leçons et attend l’ouverture.';
+      if (!market.tradable || market.session === 'overnight') { // pas de trading entre 2h et 10h (Paris) : liquidité trop faible
+        status.note = status.backtesting ? 'Marché fermé : aucun ordre possible, Warren s’entraîne sur l’historique.' : 'Marché fermé : aucun ordre possible, Warren révise ses leçons et attend le pré-marché (10h, heure de Paris).';
         return;
       }
 
@@ -993,6 +1015,8 @@ export function startBot(ctx) {
         const dir = Math.sign(pos.quantity);
         const quote = quoteCache.get(symbol);
         if (!quote) continue;
+        // Hors séance régulière (pré-marché 10h-15h30, après-bourse jusqu'à 2h, heure de Paris) : on n'agit que sur un dernier échange de moins de 15 min.
+        if (extended && !(quote.time && now - Date.parse(quote.time) < 15 * 60_000)) continue;
         const last = quote.price;
         const qty = Math.abs(pos.quantity);
         const close = (action, why) => {

@@ -265,12 +265,24 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
           } catch {
             // vue publique
           }
-          const r = await fetch('/api/bot', { signal: controller.signal, headers });
-          if (!r.ok) throw new Error('Robot indisponible.');
-          setBot(await r.json());
+          // délai maximum : si le serveur est occupé, on le dit au lieu de rester sur « Chargement… »
+          const attempt = new AbortController();
+          const onOuterAbort = () => attempt.abort();
+          controller.signal.addEventListener('abort', onOuterAbort);
+          const giveUp = window.setTimeout(() => attempt.abort(), 25_000);
+          try {
+            const r = await fetch('/api/bot', { signal: attempt.signal, headers });
+            if (!r.ok) throw new Error('Robot indisponible.');
+            setBot(await r.json());
+            setError('');
+          } finally {
+            window.clearTimeout(giveUp);
+            controller.signal.removeEventListener('abort', onOuterAbort);
+          }
         }
       } catch (e) {
         if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : 'Erreur réseau.');
+        else if (!controller.signal.aborted) setError('Le serveur met du temps à répondre (il calcule). Nouvelle tentative…');
       }
       timer = window.setTimeout(load, tab === 'ia' ? 20_000 : 60_000);
     };

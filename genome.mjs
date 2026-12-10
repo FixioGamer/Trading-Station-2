@@ -247,7 +247,7 @@ export function randomGenome() {
   const k = r < 0.2 ? 1 : r < 0.55 ? 2 : r < 0.88 ? 3 : 4;
   const set = new Set();
   while (set.size < k) set.add(pick(atoms).id);
-  return { atoms: [...set], dir: Math.random() < 0.6 ? 1 : -1, stop: pick(STOPS), target: pick(TARGETS), hold: pick(HOLDS) };
+  return { atoms: [...set], dir: Math.random() < 0.5 ? 1 : -1, stop: pick(STOPS), target: pick(TARGETS), hold: pick(HOLDS) };
 }
 
 export function mutate(g) {

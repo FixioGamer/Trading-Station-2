@@ -1,4 +1,4 @@
-/* =========================================================
+v/* =========================================================
    TRADING STATION : SERVEUR
    - cours Alpaca récupérés UNE fois par le serveur, puis servis
      depuis un cache (le nombre de visiteurs n'affecte pas le quota)
@@ -84,6 +84,11 @@ app.use(
   }),
 );
 app.use(express.json({ limit: '300kb' }));
+// Mémorise le dernier visiteur : l'entraînement de Warren ralentit tant que quelqu'un utilise l'application.
+app.use((req, _res, next) => {
+  if (req.path.startsWith('/api/') && req.path !== '/api/health' && !req.get('x-relayed-by')) globalThis.__lastUserHit = Date.now();
+  next();
+});
 
 // Rôle de ce serveur : leader (il fait trader Warren et écrit les comptes) ou veille.
 // Un serveur en veille ne perd pas les requêtes : tout ce qui touche aux comptes (connexion, ordres, classement, Warren)
