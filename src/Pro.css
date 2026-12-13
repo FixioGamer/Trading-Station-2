@@ -1439,3 +1439,15 @@ body {
 .pos-link:hover strong{text-decoration:underline;color:#d8b46a}
 .pos-name{font-size:12px;color:var(--text-muted, #9a9aa0);font-weight:400}
 .warren-curve{margin:10px 0}
+.wc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.wc-head h3{margin:0 0 4px}
+.wc-big{font-size:26px;font-weight:700;letter-spacing:-.5px}
+.wc-big span{font-size:15px;font-weight:600;margin-left:6px}
+.wc-sub{font-size:12.5px;margin-top:2px}
+.wc-ranges{display:flex;gap:4px;background:rgba(255,255,255,.06);border-radius:8px;padding:3px}
+.wc-ranges button{background:none;border:0;color:inherit;opacity:.65;font:inherit;font-size:12.5px;padding:5px 10px;border-radius:6px;cursor:pointer}
+.wc-ranges button.on{background:rgba(255,255,255,.14);opacity:1}
+.wc-wrap{position:relative;margin-top:8px;color:inherit}
+.wc-wrap svg{display:block;max-width:100%}
+.wc-tip{position:absolute;top:6px;background:rgba(14,16,20,.94);border:1px solid rgba(255,255,255,.14);border-radius:8px;padding:7px 10px;font-size:12.5px;line-height:1.5;pointer-events:none;white-space:nowrap;color:#eaeaf0}
+.wc-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;vertical-align:middle}

@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Component, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 
 /* =========================================================
    CALENDRIER ÉCONOMIQUE, RÉSULTATS D'ENTREPRISES ET ROBOT IA
@@ -903,28 +903,157 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
 }
 
 
-/** Courbe d'évolution du capital de Warren (vue publique). */
-function WarrenCurve({ points }: { points: { t: number; e: number; b: number | null }[] }) {
-  const W = 640;
-  const H = 150;
-  const es = points.map((p) => p.e);
-  const lo = Math.min(...es);
-  const hi = Math.max(...es);
-  const span = Math.max(1, hi - lo);
-  const t0 = points[0].t;
-  const t1 = points[points.length - 1].t;
-  const x = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * (W - 8) + 4;
-  const y = (v: number) => H - 8 - ((v - lo) / span) * (H - 16);
-  const d = points.map((p, k) => `${k ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.e).toFixed(1)}`).join(' ');
-  const up = es[es.length - 1] >= es[0];
+/** Courbe d'évolution du capital de Warren (vue publique) : dégradé, comparaison au S&P 500, infobulle au survol. */
+type CurvePoint = { t: number; e: number; b: number | null };
+
+function WarrenCurve({ points }: { points: CurvePoint[] }) {
+  const [range, setRange] = useState<'all' | '7d' | '24h'>('all');
+  const [hover, setHover] = useState<number | null>(null);
+  const boxRef = useRef<SVGSVGElement | null>(null);
+
+  const shown = useMemo(() => {
+    const last = points[points.length - 1]?.t ?? 0;
+    const span = range === '24h' ? 86400_000 : range === '7d' ? 7 * 86400_000 : Infinity;
+    const list = points.filter((p) => last - p.t <= span);
+    return list.length >= 2 ? list : points;
+  }, [points, range]);
+
+  const W = 720;
+  const H = 280;
+  const PAD = { l: 64, r: 16, t: 14, b: 30 };
+  const iw = W - PAD.l - PAD.r;
+  const ih = H - PAD.t - PAD.b;
+
+  // S&P 500 (SPY) ramené au même capital de départ que Warren sur la période affichée.
+  const first = shown[0];
+  const bi = shown.findIndex((p) => p.b != null && p.b > 0);
+  const bBase = bi >= 0 ? (shown[bi].b as number) : null;
+  const eBase = bi >= 0 ? shown[bi].e : first.e;
+  const bench = shown.map((p) => (bBase && p.b ? (eBase * p.b) / bBase : null));
+
+  const values = [...shown.map((p) => p.e), ...bench.filter((v): v is number => v != null)];
+  let lo = Math.min(...values);
+  let hi = Math.max(...values);
+  if (hi - lo < 50) { const m = (hi + lo) / 2; lo = m - 25; hi = m + 25; }
+  const pad = (hi - lo) * 0.12;
+  lo -= pad;
+  hi += pad;
+
+  const t0 = shown[0].t;
+  const t1 = shown[shown.length - 1].t;
+  const x = (t: number) => PAD.l + ((t - t0) / Math.max(1, t1 - t0)) * iw;
+  const y = (v: number) => PAD.t + (1 - (v - lo) / Math.max(1, hi - lo)) * ih;
+
+  // Courbe lisse (Catmull-Rom → Bézier)
+  const smooth = (pts: [number, number][]) => {
+    if (pts.length < 3) return pts.map((q, k) => `${k ? 'L' : 'M'}${q[0].toFixed(1)},${q[1].toFixed(1)}`).join(' ');
+    let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    for (let k = 0; k < pts.length - 1; k++) {
+      const p0 = pts[k - 1] ?? pts[k];
+      const p1 = pts[k];
+      const p2 = pts[k + 1];
+      const p3 = pts[k + 2] ?? p2;
+      const c1: [number, number] = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2: [number, number] = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      const lim = (v: number) => Math.min(PAD.t + ih, Math.max(PAD.t, v));
+      d += ` C${c1[0].toFixed(1)},${lim(c1[1]).toFixed(1)} ${c2[0].toFixed(1)},${lim(c2[1]).toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+    }
+    return d;
+  };
+
+  const line = smooth(shown.map((p) => [x(p.t), y(p.e)]));
+  const area = `${line} L${x(t1).toFixed(1)},${(PAD.t + ih).toFixed(1)} L${x(t0).toFixed(1)},${(PAD.t + ih).toFixed(1)} Z`;
+  const benchPts = shown.map((p, k) => (bench[k] != null ? ([x(p.t), y(bench[k] as number)] as [number, number]) : null)).filter((q): q is [number, number] => q != null);
+  const benchLine = benchPts.length > 1 ? smooth(benchPts) : '';
+
+  const lastE = shown[shown.length - 1].e;
+  const perf = first.e > 0 ? (lastE / first.e - 1) * 100 : 0;
+  const lastB = bench[bench.length - 1];
+  const perfB = lastB != null && eBase > 0 ? (lastB / eBase - 1) * 100 : null;
+  const up = lastE >= first.e;
+  const color = up ? '#2ebd85' : '#f6465d';
+
+  const ticks = [0, 1, 2, 3, 4].map((k) => lo + ((hi - lo) * k) / 4);
+  const fmtDate = (t: number, withHour = false) =>
+    new Date(t).toLocaleString('fr-FR', withHour || range === '24h' ? { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short' });
+  const xTicks = [0, 1, 2, 3].map((k) => t0 + ((t1 - t0) * k) / 3);
+  const pct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2).replace('.', ',')} %`;
+
+  const onMove = (ev: ReactPointerEvent<SVGSVGElement>) => {
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!box) return;
+    const px = ((ev.clientX - box.left) / box.width) * W;
+    const t = t0 + ((px - PAD.l) / iw) * (t1 - t0);
+    let best = 0;
+    for (let k = 1; k < shown.length; k++) if (Math.abs(shown[k].t - t) < Math.abs(shown[best].t - t)) best = k;
+    setHover(best);
+  };
+
+  const hp = hover != null ? shown[hover] : null;
+  const hb = hover != null ? bench[hover] : null;
+
   return (
     <div className="warren-curve">
-      <h3>Évolution du capital de Warren</h3>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Courbe du capital de Warren">
-        <path d={d} fill="none" stroke={up ? 'var(--up, #2ebd85)' : 'var(--down, #f6465d)'} strokeWidth="2" />
-      </svg>
+      <div className="wc-head">
+        <div>
+          <h3>Évolution du capital de Warren</h3>
+          <div className="wc-big">
+            {eur.format(lastE)} <span style={{ color }}>{pct(perf)}</span>
+          </div>
+          {perfB != null && (
+            <div className="muted wc-sub">
+              S&amp;P 500 sur la même période : <strong>{pct(perfB)}</strong> · Warren {perf - perfB >= 0 ? 'devant' : 'derrière'} de {Math.abs(perf - perfB).toFixed(2).replace('.', ',')} pt
+            </div>
+          )}
+        </div>
+        <div className="wc-ranges" role="group" aria-label="Période">
+          {([['24h', '24 h'], ['7d', '7 jours'], ['all', 'Tout']] as const).map(([k, label]) => (
+            <button key={k} type="button" className={range === k ? 'on' : ''} onClick={() => { setRange(k); setHover(null); }}>{label}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="wc-wrap">
+        <svg ref={boxRef} viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Courbe du capital de Warren" onPointerMove={onMove} onPointerLeave={() => setHover(null)} style={{ touchAction: 'pan-y' }}>
+          <defs>
+            <linearGradient id="wcFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity="0.38" />
+              <stop offset="100%" stopColor={color} stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {ticks.map((v, k) => (
+            <g key={k}>
+              <line x1={PAD.l} x2={W - PAD.r} y1={y(v)} y2={y(v)} stroke="currentColor" strokeOpacity="0.1" />
+              <text x={PAD.l - 8} y={y(v) + 4} textAnchor="end" fontSize="11" fill="currentColor" fillOpacity="0.6">{eur.format(v)}</text>
+            </g>
+          ))}
+          {xTicks.map((t, k) => (
+            <text key={k} x={x(t)} y={H - 8} textAnchor={k === 0 ? 'start' : k === 3 ? 'end' : 'middle'} fontSize="11" fill="currentColor" fillOpacity="0.6">{fmtDate(t)}</text>
+          ))}
+          <line x1={PAD.l} x2={W - PAD.r} y1={y(first.e)} y2={y(first.e)} stroke="currentColor" strokeOpacity="0.3" strokeDasharray="2 4" />
+          <path d={area} fill="url(#wcFill)" />
+          {benchLine && <path d={benchLine} fill="none" stroke="#8aa4ff" strokeWidth="1.6" strokeDasharray="5 4" strokeOpacity="0.9" />}
+          <path d={line} fill="none" stroke={color} strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" />
+          <circle cx={x(t1)} cy={y(lastE)} r="4" fill={color} />
+          {hp && (
+            <g pointerEvents="none">
+              <line x1={x(hp.t)} x2={x(hp.t)} y1={PAD.t} y2={PAD.t + ih} stroke="currentColor" strokeOpacity="0.35" />
+              <circle cx={x(hp.t)} cy={y(hp.e)} r="5" fill={color} stroke="#0b0d10" strokeWidth="2" />
+              {hb != null && <circle cx={x(hp.t)} cy={y(hb)} r="3.5" fill="#8aa4ff" />}
+            </g>
+          )}
+        </svg>
+        {hp && (
+          <div className="wc-tip" style={{ left: `${Math.min(78, Math.max(2, (x(hp.t) / W) * 100 - 8))}%` }}>
+            <div className="muted">{fmtDate(hp.t, true)}</div>
+            <div><span className="wc-dot" style={{ background: color }} /> Warren <strong>{eur.format(hp.e)}</strong> ({pct(first.e > 0 ? (hp.e / first.e - 1) * 100 : 0)})</div>
+            {hb != null && <div><span className="wc-dot" style={{ background: '#8aa4ff' }} /> S&amp;P 500 <strong>{eur.format(hb)}</strong></div>}
+          </div>
+        )}
+      </div>
+
       <div className="muted cal-source">
-        De {eur.format(es[0])} à {eur.format(es[es.length - 1])} · plus bas {eur.format(lo)} · plus haut {eur.format(hi)}
+        <span className="wc-dot" style={{ background: color }} /> Warren &nbsp; <span className="wc-dot" style={{ background: '#8aa4ff' }} /> S&amp;P 500 (même capital de départ) · plus bas {eur.format(Math.min(...shown.map((p) => p.e)))} · plus haut {eur.format(Math.max(...shown.map((p) => p.e)))}
       </div>
     </div>
   );

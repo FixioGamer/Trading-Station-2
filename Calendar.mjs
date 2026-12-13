@@ -483,35 +483,67 @@ export async function loadCalendar() {
 
 let earnCache = { at: 0, list: [], source: '' };
 
+async function earningsFromFmp(symbolSet, from, to) {
+  const key = process.env.FMP_API_KEY;
+  if (!key) throw new Error('FMP_API_KEY absente');
+  const data = await getJson(`https://financialmodelingprep.com/stable/earnings-calendar?from=${from}&to=${to}&apikey=${key}`, 15000);
+  return (Array.isArray(data) ? data : [])
+    .filter((e) => symbolSet.has(String(e.symbol).toUpperCase()))
+    .map((e) => ({
+      symbol: String(e.symbol).toUpperCase(),
+      time: Date.parse(`${e.date}T12:00:00Z`),
+      epsEstimated: e.epsEstimated ?? null,
+      epsActual: e.epsActual ?? null,
+      revenueEstimated: e.revenueEstimated ?? null,
+      revenueActual: e.revenueActual ?? null,
+    }));
+}
+
+/** Repli gratuit : Finnhub (60 appels/minute, clé gratuite sur finnhub.io). */
+async function earningsFromFinnhub(symbolSet, from, to) {
+  const key = process.env.FINNHUB_API_KEY;
+  if (!key) throw new Error('FINNHUB_API_KEY absente');
+  const data = await getJson(`https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${to}&token=${key}`, 15000);
+  return (Array.isArray(data?.earningsCalendar) ? data.earningsCalendar : [])
+    .filter((e) => symbolSet.has(String(e.symbol).toUpperCase()))
+    .map((e) => ({
+      symbol: String(e.symbol).toUpperCase(),
+      time: Date.parse(`${e.date}T12:00:00Z`),
+      epsEstimated: e.epsEstimate ?? null,
+      epsActual: e.epsActual ?? null,
+      revenueEstimated: e.revenueEstimate ?? null,
+      revenueActual: e.revenueActual ?? null,
+    }));
+}
+
 export async function loadEarnings(symbolSet) {
   if (Date.now() - earnCache.at < 30 * 60_000) return earnCache;
-  const key = process.env.FMP_API_KEY;
-  if (!key) {
-    earnCache = { at: Date.now(), list: [], source: 'FMP_API_KEY manquante : résultats indisponibles' };
+  const now = Date.now();
+  const from = ymd(new Date(now - 4 * 86400_000));
+  const to = ymd(new Date(now + 21 * 86400_000));
+  const sources = [
+    ['Financial Modeling Prep', earningsFromFmp, 'FMP_API_KEY'],
+    ['Finnhub', earningsFromFinnhub, 'FINNHUB_API_KEY'],
+  ].filter(([, , envKey]) => process.env[envKey]);
+  if (!sources.length) {
+    earnCache = { at: Date.now(), list: [], source: 'Aucune clé (FINNHUB_API_KEY ou FMP_API_KEY) : résultats indisponibles' };
     return earnCache;
   }
-  try {
-    const now = Date.now();
-    const data = await getJson(
-      `https://financialmodelingprep.com/stable/earnings-calendar?from=${ymd(new Date(now - 4 * 86400_000))}&to=${ymd(new Date(now + 21 * 86400_000))}&apikey=${key}`,
-      15000,
-    );
-    const list = (Array.isArray(data) ? data : [])
-      .filter((e) => symbolSet.has(String(e.symbol).toUpperCase()))
-      .map((e) => ({
-        symbol: String(e.symbol).toUpperCase(),
-        time: Date.parse(`${e.date}T12:00:00Z`),
-        epsEstimated: e.epsEstimated ?? null,
-        epsActual: e.epsActual ?? null,
-        revenueEstimated: e.revenueEstimated ?? null,
-        revenueActual: e.revenueActual ?? null,
-      }))
-      .sort((a, b) => a.time - b.time);
-    earnCache = { at: Date.now(), list, source: 'Financial Modeling Prep' };
-  } catch (error) {
-    console.warn('Résultats FMP indisponibles :', error.message);
-    earnCache = { at: Date.now() - 25 * 60_000, list: earnCache.list, source: 'Indisponible' };
+  const errors = [];
+  for (const [label, fn] of sources) {
+    try {
+      const list = (await fn(symbolSet, from, to)).sort((a, b) => a.time - b.time);
+      if (list.length || label === sources[sources.length - 1][0]) {
+        earnCache = { at: Date.now(), list, source: label };
+        return earnCache;
+      }
+      errors.push(`${label} : aucune donnée`);
+    } catch (error) {
+      errors.push(`${label} : ${error.message}`);
+    }
   }
+  console.warn('Résultats d’entreprises indisponibles :', errors.join(' · '));
+  earnCache = { at: Date.now() - 25 * 60_000, list: earnCache.list, source: 'Indisponible (' + errors.join(' · ') + ')' };
   return earnCache;
 }
 
