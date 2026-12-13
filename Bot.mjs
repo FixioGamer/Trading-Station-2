@@ -64,6 +64,8 @@ const ALL_STRATS = ['trend', 'meanrev', 'breakout', 'momentum', 'volatility', 'm
 
 const STATUS_MULT = { 'validée': 1.1, validation: 1, simulation: 0.85, 'développement': 0.7, suspendue: 0, 'abandonnée': 0 };
 const CYCLE_MS = 30_000;
+// Serveur dédié à Warren (WARREN_MODE=bot) : tout le processeur sert à la recherche.
+const DEDICATED = (process.env.WARREN_MODE || '').trim() === 'bot';
 const BACKTEST_EVERY_MS = 12 * 3600_000;
 const MAX_POSITIONS = 10;
 const MAX_PER_SECTOR = 4;
@@ -474,12 +476,17 @@ export function startBot(ctx) {
       // ---- Bibliothèque de stratégies : recherche de combinaisons de conditions (génomes), validées hors échantillon ----
       try {
         brain.hof = brain.hof ?? [];
-        const budgetMs = Number(process.env.WARREN_GENOME_SECONDS ?? 60) * 1000;
+        const budgetMs = Number(process.env.WARREN_GENOME_SECONDS ?? (DEDICATED ? 150 : 60)) * 1000;
         if (libSeries.length >= 30) {
           const shuf = [...libSeries].sort(() => Math.random() - 0.5);
           const half = Math.floor(shuf.length / 2);
           const setA = shuf.slice(0, Math.min(45, half));
           const setB = shuf.slice(half, half + Math.min(45, shuf.length - half));
+          const quickSet = setA.slice(0, 12);
+          // Troisième échantillon (valeurs jamais vues dans A ni B quand c'est possible) : confirmation finale avant d'entrer en réserve.
+          const used = new Set([...setA, ...setB]);
+          const rest = shuf.filter((S) => !used.has(S));
+          const setC = rest.length >= 25 ? rest.slice(0, 45) : [...libSeries].sort(() => Math.random() - 0.5).slice(0, Math.min(45, libSeries.length));
           const tg = Date.now();
           let tested = 0;
           let found = 0;
@@ -508,14 +515,22 @@ export function startBot(ctx) {
               const key = genomeKey(g);
               if (libSeen.has(key)) continue; // jamais deux fois le même test
               libSeen.add(key);
-              const e = evalGenome(g, setA, DEFAULT_COST_BPS.daily);
+              // Tri rapide : un test sur 12 valeurs seulement écarte la grande majorité des combinaisons sans intérêt
+              // (entraînement non positif ou trop peu de trades). Seules les survivantes passent au test complet.
+              const q = evalGenome(g, quickSet, DEFAULT_COST_BPS.daily);
               tested += 1;
+              sims += simsOf(q);
+              if (q.nTrain < 12 || !(q.train > 0)) continue;
+              const e = evalGenome(g, setA, DEFAULT_COST_BPS.daily);
               sims += simsOf(e);
               if (!genomePasses(e)) continue;
               // confirmation sur un autre échantillon de valeurs
               const e2 = evalGenome(g, setB, DEFAULT_COST_BPS.daily);
               sims += simsOf(e2);
               if (!genomePasses(e2)) continue;
+              const e3 = evalGenome(g, setC, DEFAULT_COST_BPS.daily);
+              sims += simsOf(e3);
+              if (!(e3.nA >= 15 && e3.nB >= 15 && e3.a > 0 && e3.b > 0 && e3.symShare >= 0.5)) continue; // troisième confirmation
               found += 1;
               const sc = round((genomeScore(e) + genomeScore(e2)) / 2, 3);
               if (!brain.hof.some((h) => genomeKey(h.g) === key)) brain.hof.push({ g, at: Date.now(), runs: 2, ok: 2, ko: 0, score: sc, stats: { a: round(e2.a, 3), b: round(e2.b, 3), n: e2.nA + e2.nB, sym: round(e2.symShare, 2), stress: e2.stressR == null ? null : round(e2.stressR, 3) } });
@@ -544,7 +559,7 @@ export function startBot(ctx) {
               brain.sizing.n = pool.length;
             }
           }
-          tech('info', `Bibliothèque : ${tested.toLocaleString('fr-FR')} nouvelles combinaisons testées (${found} ont réussi deux validations), ${brain.hof.length} en réserve dont ${solid.length} confirmées 3 fois ou plus. Total testé : ${brain.genomesTested.toLocaleString('fr-FR')} sur ${ATOM_COUNT} conditions.`);
+          tech('info', `Bibliothèque : ${tested.toLocaleString('fr-FR')} nouvelles combinaisons testées (${found} ont réussi trois validations), ${brain.hof.length} en réserve dont ${solid.length} confirmées 3 fois ou plus. Total testé : ${brain.genomesTested.toLocaleString('fr-FR')} sur ${ATOM_COUNT} conditions.`);
         }
       } catch (error) {
         tech('warn', `Bibliothèque de stratégies : erreur ${error.message}`);
@@ -721,9 +736,9 @@ export function startBot(ctx) {
 
   const newsCache = new Map();
 
-  async function symbolNews(symbol, now) {
+  async function symbolNews(symbol, now, maxAge = 12 * 60_000) {
     const hit = newsCache.get(symbol);
-    if (hit && now - hit.at < 12 * 60_000) return hit.sentiment;
+    if (hit && now - hit.at < maxAge) return hit.sentiment;
     let sentiment = { value: 0, hits: [] };
     try {
       sentiment = sentimentOf(await getHeadlines('symbol', symbol), now);
@@ -1188,13 +1203,85 @@ export function startBot(ctx) {
     }
   }
 
+  /* ---- Veille rapide des positions ouvertes : toutes les 10 s (le cycle complet tourne toutes les 30 s) ----
+     Elle ne cherche pas de nouvelles entrées : elle protège le capital en cas de choc de prix ou de mauvaise nouvelle. */
+  const watchPx = new Map(); // symbole -> derniers prix observés (5 min)
+  const watchNewsAt = new Map();
+  let watching = false;
+  async function watch() {
+    if (!isPrimary() || watching || cycling || brain.adminPaused) return;
+    const positions = account.portfolio?.positions ?? [];
+    if (!positions.length) { watchPx.clear(); return; }
+    watching = true;
+    try {
+      const now = Date.now();
+      const market = getMarketStatus(now);
+      if (!market.tradable || market.session === 'overnight') return;
+      const extended = market.session !== 'regular';
+      for (const pos of [...positions]) {
+        const symbol = pos.symbol;
+        const quote = quoteCache.get(symbol);
+        if (!quote || !(quote.price > 0)) continue;
+        if (extended && !(quote.time && now - Date.parse(quote.time) < 15 * 60_000)) continue;
+        const arr = watchPx.get(symbol) ?? [];
+        arr.push({ t: now, p: quote.price });
+        while (arr.length && now - arr[0].t > 5 * 60_000) arr.shift();
+        watchPx.set(symbol, arr);
+        if (pendingOrder(symbol)) continue;
+        const dir = Math.sign(pos.quantity);
+        const qty = Math.abs(pos.quantity);
+        let action = null;
+        let why = '';
+
+        // 1) choc de prix : mouvement contre la position en moins de 5 minutes, supérieur à la volatilité normale
+        if (arr.length >= 4 && now - arr[0].t >= 60_000) {
+          let atrPct = 0.015;
+          try {
+            const Sd = (await data.series(symbol, '1day', 700)).S;
+            const k = Sd.n - 1;
+            if (Sd.atr[k] > 0 && Sd.close[k] > 0) atrPct = Sd.atr[k] / Sd.close[k];
+          } catch { /* valeur par défaut */ }
+          const mv = dir * (quote.price / arr[0].p - 1);
+          if (mv < -Math.max(0.015, 0.8 * atrPct)) {
+            action = 'Clôture (choc de prix)';
+            why = `${symbol} a perdu ${round(Math.abs(mv) * 100, 1)} % en moins de 5 minutes contre ma position (seuil ${round(Math.max(0.015, 0.8 * atrPct) * 100, 1)} %) : je sors avant que ça s’aggrave.`;
+          }
+        }
+
+        // 2) mauvaise nouvelle : actualités très contraires et récentes (rafraîchies toutes les 3 minutes pour les valeurs détenues)
+        if (!action && now - (watchNewsAt.get(symbol) ?? 0) > 60_000) {
+          watchNewsAt.set(symbol, now);
+          try {
+            const news = await symbolNews(symbol, now, 3 * 60_000);
+            const recent = news.hits.filter((h) => h.recent);
+            if (news.value * dir <= -0.7 && recent.length >= 2) {
+              action = 'Clôture (actualités)';
+              why = `Actualités très défavorables sur ${symbol} (${recent.length} titres récents) : je sors de la position.`;
+            }
+          } catch { /* neutre */ }
+        }
+
+        if (action) {
+          const result = placeOrder(symbol, dir > 0 ? 'VENTE' : 'ACHAT', qty);
+          if (result.status === 'REJETÉ') { tech('warn', `Veille : clôture de ${symbol} rejetée : ${result.note ?? 'raison inconnue'}.`); continue; }
+          log(symbol, result.status === 'EN ATTENTE' ? `${action} · en attente d’exécution` : action, why);
+        }
+      }
+    } catch (error) {
+      tech('warn', `Veille rapide : ${error instanceof Error ? error.message : error}`);
+    } finally {
+      watching = false;
+    }
+  }
+
   setInterval(() => void cycle(), CYCLE_MS).unref();
+  setInterval(() => void watch(), 10_000).unref();
   setTimeout(() => void cycle(), 20_000).unref();
 
   // Entraînement permanent : marché ouvert ou fermé, sans intervention. Chaque tour explore de nouveaux réglages
   // (aléatoires autour du champion + tirages globaux) sur un nouvel échantillon de valeurs ; rien n'est promu
   // sans meilleure performance sur des données de validation jamais vues.
-  const TRAIN_PAUSE_MS = Number(process.env.WARREN_TRAIN_PAUSE_MS) || 20_000;
+  const TRAIN_PAUSE_MS = Number(process.env.WARREN_TRAIN_PAUSE_MS) || (DEDICATED ? 5_000 : 20_000);
   (async function trainLoop() {
     await new Promise((r) => setTimeout(r, 20_000));
     // On attend la réserve quotidienne (chargée d'un coup) : sinon l'entraînement irait chercher chaque valeur une à une.
