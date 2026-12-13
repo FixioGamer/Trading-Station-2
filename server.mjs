@@ -40,10 +40,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
-import { registerCalendar } from './Calendar.mjs';
+import { registerCalendar } from './calendar.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
-import { startBot } from './Bot.mjs';
+import { startBot } from './bot.mjs';
 import { warrenDb } from './warrenstore.mjs';
 import { ensureLeaderTable, tryLead, releaseLead, leaderInfo, INSTANCE_ID } from './leader.mjs';
 import { startUserBots } from './userbots.mjs';
@@ -93,13 +93,23 @@ app.use((req, _res, next) => {
 // Rôle de ce serveur : leader (il fait trader Warren et écrit les comptes) ou veille.
 // Un serveur en veille ne perd pas les requêtes : tout ce qui touche aux comptes (connexion, ordres, classement, Warren)
 // est relayé au leader quand son adresse publique (PUBLIC_URL) est connue ; les cours et graphiques sont servis localement.
-let isPrimary = true;
+let isPrimary = true; // = possède Warren (fait trader et entraîner le robot)
 let leaderUrl = null;
+// WARREN_MODE : all (défaut, un seul serveur fait tout) | bot (Oracle : Warren seul) | accounts (Render : joueurs et comptes, relaye Warren vers Oracle).
+const SPLIT = ['bot', 'accounts'].includes((process.env.WARREN_MODE || '').trim()) ? process.env.WARREN_MODE.trim() : 'all';
+const ownsBot = () => isPrimary;
+const ownsUsers = () => (SPLIT === 'accounts' ? true : SPLIT === 'bot' ? false : isPrimary);
+const owns = (account) => (account?.isBot ? ownsBot() : ownsUsers());
+const isBotPath = (p) => p === '/api/bot' || p.startsWith('/api/bot/');
 const ACCOUNT_GET = (p) => p === '/api/state' || p === '/api/leaderboard' || p === '/api/bot' || p.startsWith('/api/bot/');
 app.use(async (req, res, next) => {
-  if (isPrimary || !req.path.startsWith('/api/')) return next();
+  if (!req.path.startsWith('/api/')) return next();
   const readOnly = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
-  if (readOnly && !ACCOUNT_GET(req.path)) return next();
+  if (SPLIT === 'bot' && !readOnly && !isBotPath(req.path) && !req.get('x-relayed-by')) {
+    return res.status(503).json({ error: 'Ce serveur ne gère que Warren : les comptes sont sur le serveur principal du site.' });
+  }
+  if (SPLIT === 'accounts' ? !isBotPath(req.path) : isPrimary) return next();
+  if (SPLIT !== 'accounts' && readOnly && !ACCOUNT_GET(req.path)) return next();
   if (req.method === 'OPTIONS') return next();
   if (!leaderUrl || req.get('x-relayed-by')) {
     if (readOnly) return next(); // lecture sur l'image des comptes rechargée depuis la base
@@ -120,7 +130,7 @@ app.use(async (req, res, next) => {
     res.status(503).json({ error: `Serveur principal injoignable (${error.message}). Réessaie dans quelques secondes.` });
   }
 });
-app.get('/healthz', (_req, res) => res.json({ ok: true, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID, uptime: Math.round(process.uptime()), storage: pool ? 'postgres' : 'fichiers (temporaire)', accounts: accounts.size }));
+app.get('/healthz', (_req, res) => res.json({ ok: true, mode: SPLIT, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID, uptime: Math.round(process.uptime()), storage: pool ? 'postgres' : 'fichiers (temporaire)', accounts: accounts.size }));
 
 /* ---------------------------------------------------------
    INSTRUMENTS
@@ -1737,14 +1747,14 @@ function freshAccount(pseudo, pin) {
 let flushing = false;
 
 async function flushDirty() {
-  if (!isPrimary || flushing) return;
+  if (flushing) return;
   flushing = true;
 
   try {
     for (const pseudo of [...dirty]) {
       const account = accounts.get(pseudo);
       dirty.delete(pseudo);
-      if (!account) continue;
+      if (!account || !owns(account)) continue; // chaque serveur n'écrit que les comptes dont il est propriétaire
 
       try {
         await storeSave(account);
@@ -1758,10 +1768,11 @@ async function flushDirty() {
   }
 }
 
-async function loadAccounts() {
+async function loadAccounts(skipOwned = false) {
   for (const raw of await storeLoadAll()) {
     const pseudo = normalizePseudo(raw?.pseudo);
     if (!pseudo || !raw.portfolio) continue;
+    if (skipOwned && owns(raw)) continue; // on ne remplace jamais en mémoire un compte qu'on possède
 
     const base = freshAccount(pseudo);
 
@@ -1901,10 +1912,10 @@ function processAccount(account, now = Date.now()) {
 }
 
 function runEngine() {
-  if (!isPrimary) return;
   const now = Date.now();
 
   for (const account of accounts.values()) {
+    if (!owns(account)) continue;
     try {
       processAccount(account, now);
     } catch (error) {
@@ -2384,8 +2395,8 @@ registerIndices(app);
 registerFinancials(app, { symbolSet: SYMBOL_SET });
 
 await initStorage();
-isPrimary = await tryLead(pool).catch(() => false);
-console.log(isPrimary
+isPrimary = SPLIT === 'accounts' ? false : await tryLead(pool).catch(() => false);
+console.log(SPLIT === 'accounts' ? `Mode COMPTES (${INSTANCE_ID}) : ce serveur gère les joueurs et relaie Warren vers le serveur Warren.` : isPrimary
   ? `Rôle : LEADER (${INSTANCE_ID}) : ce serveur fait trader et entraîner Warren.`
   : `Rôle : VEILLE (${INSTANCE_ID}) : un autre serveur est leader (ou WARREN_ROLE=standby). Ce serveur ne trade pas et n'écrit rien.`);
 await loadAccounts();
@@ -2439,7 +2450,7 @@ app.post('/api/bot/admin/backtest', (req, res) => {
 
 startUserBots(app, auth, {
   accounts, dirty, quoteCache, processAccount, newId, symbolSet: SYMBOL_SET,
-  getMarketStatus, currentFx, totalEquityOf, data: bot.data, isPrimary: () => isPrimary,
+  getMarketStatus, currentFx, totalEquityOf, data: bot.data, isPrimary: () => ownsUsers(),
 });
 
 // Le moteur tourne aussi entre deux cycles de cours : le classement bouge toute la journée.
@@ -2457,7 +2468,7 @@ setInterval(() => void flushDirty(), 3000);
 
 // Bail de leader : renouvelée toutes les 15 s. Un changement de rôle impose un redémarrage (l'état en mémoire n'est plus à jour).
 async function refreshLeaderUrl() {
-  if (isPrimary || !pool) { leaderUrl = null; return; }
+  if ((isPrimary && SPLIT !== 'accounts') || !pool) { leaderUrl = null; return; }
   try {
     const info = await leaderInfo(pool);
     leaderUrl = info && info.alive && info.holder !== INSTANCE_ID && info.url ? info.url : null;
@@ -2466,12 +2477,13 @@ async function refreshLeaderUrl() {
 await refreshLeaderUrl();
 // Serveur en veille : image des comptes rechargée depuis la base toutes les 10 s (classement, Warren et portefeuilles à jour).
 setInterval(() => {
-  if (isPrimary || !pool) return;
+  if (!pool || (SPLIT === 'all' && isPrimary)) return;
   void refreshLeaderUrl();
-  void loadAccounts().catch((error) => console.warn('Rechargement des comptes :', error.message));
+  void loadAccounts(true).catch((error) => console.warn('Rechargement des comptes :', error.message));
 }, 10_000).unref();
 
 setInterval(async () => {
+  if (SPLIT === 'accounts') return;
   try {
     const now = await tryLead(pool);
     if (now !== isPrimary) {
