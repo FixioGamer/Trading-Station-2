@@ -362,10 +362,27 @@ function parseFeed(xml, source, lang) {
   return items;
 }
 
+// Un flux qui échoue n'est pas réessayé avant 3 minutes (sinon chaque analyse de Warren relance tous les flux et sature le serveur),
+// et deux demandes simultanées du même flux partagent la même requête.
+const feedFail = new Map();
+const feedInflight = new Map();
+const feedLogAt = new Map();
+
 async function loadFeed(feed) {
   const cached = feedCache.get(feed.url);
   if (cached && Date.now() - cached.at < NEWS_TTL_MS) return cached.items;
+  if (Date.now() - (feedFail.get(feed.url) ?? 0) < 3 * 60_000) return cached?.items ?? [];
+  if (feedInflight.has(feed.url)) return feedInflight.get(feed.url);
+  const job = loadFeedRaw(feed, cached);
+  feedInflight.set(feed.url, job);
+  try {
+    return await job;
+  } finally {
+    feedInflight.delete(feed.url);
+  }
+}
 
+async function loadFeedRaw(feed, cached) {
   try {
     const response = await fetch(feed.url, {
       headers: { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml, */*' },
@@ -392,7 +409,11 @@ async function loadFeed(feed) {
     feedCache.set(feed.url, { at: Date.now(), items });
     return items;
   } catch (error) {
-    console.warn(`Flux ${feed.name} indisponible :`, error.message);
+    feedFail.set(feed.url, Date.now());
+    if (Date.now() - (feedLogAt.get(feed.url) ?? 0) > 10 * 60_000) {
+      feedLogAt.set(feed.url, Date.now());
+      console.warn(`Flux ${feed.name} indisponible :`, error.message, '(nouvel essai dans 3 min)');
+    }
     // On garde les anciens articles plutôt que de vider la liste.
     return cached?.items ?? [];
   }
