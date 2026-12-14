@@ -105,11 +105,12 @@ import {
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
 import RefChart from './refcharts';
+import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, WarrenThinkPage, useAlerts } from './Extra';
 import { Logo } from './logo';
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type AppTab = Tab | 'classement';
+type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren';
 type AppSettings = Settings & { showInRanking?: boolean };
 
 type LbEntry = {
@@ -1008,6 +1009,8 @@ function App() {
       setToasts((current) => current.filter((toast) => toast.id !== id));
     }, 6500);
   }, []);
+
+  const alertsApi = useAlerts(quoteCache, notify);
 
   const ingestNotices = useCallback(
     (list: ServerNotice[], initial: boolean, pseudo: string) => {
@@ -2446,6 +2449,9 @@ function App() {
     { id: 'portefeuille', label: 'Portefeuille' },
     { id: 'ordres', label: 'Ordres' },
     { id: 'classement', label: 'Classement' },
+    { id: 'analyse', label: 'Analyse' },
+    { id: 'alertes', label: 'Alertes' },
+    { id: 'warren', label: 'Warren' },
   ];
 
   const overlayOptions = [
@@ -3122,6 +3128,7 @@ function App() {
         {/* ===================== GRAPHIQUE ===================== */}
         {activeTab === 'graphique' && (
           <section className="stack">
+            <BidAskStrip symbol={selectedAsset.symbol} />
             <div className="panel pad chart-head">
               <div>
                 <h1>
@@ -4040,8 +4047,16 @@ function App() {
             </div>
           </section>
         )}
+        {activeTab === 'analyse' && (
+          <AnalysisPage quotes={quoteCache} portfolio={portfolio} fx={fx} equity={equity} onOpen={openChartOf} />
+        )}
+
+        {activeTab === 'alertes' && <AlertsPage quotes={quoteCache} alertsApi={alertsApi} onOpen={openChartOf} />}
+
+        {activeTab === 'warren' && <WarrenThinkPage onOpen={openChartOf} />}
       </main>
 
+      <GuidedTour />
       {toastStack}
     </div>
   );
