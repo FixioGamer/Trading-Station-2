@@ -105,7 +105,7 @@ import {
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
 import RefChart from './refcharts';
-import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, WarrenThinkPage, useAlerts } from './Extra';
+import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, WarrenThinkPage, useAlerts } from './Extras';
 import { Logo } from './logo';
 import './App.css';
 
