@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ASSETS, type EquityPoint, type Portfolio, type QuoteSnapshot } from './shared';
+import { ASSETS, STARTING_CASH, type EquityPoint, type Portfolio, type QuoteSnapshot } from './shared';
+import { WarrenCurve, type CurvePoint } from './CalendarModal';
 
 /* =========================================================
    AJOUTS : onglets Analyse, Alertes et Warren, offre/demande, visite guidée.
@@ -213,7 +214,7 @@ export function AlertsPage({ quotes, alertsApi, onOpen }: {
       <div className="panel pad">
         <h3>Alertes actives ({active.length})</h3>
         {active.length === 0 ? <div className="empty">Aucune alerte active.</div> : (
-          <table className="table">
+          <div className="ex-scroll"><table className="table">
             <thead><tr><th>Valeur</th><th>Condition</th><th className="num">Cours</th><th className="num">Écart</th><th /></tr></thead>
             <tbody>
               {active.map((a) => {
@@ -234,7 +235,7 @@ export function AlertsPage({ quotes, alertsApi, onOpen }: {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>
         )}
       </div>
 
@@ -269,6 +270,23 @@ function heat(v: number | null): { background: string; color: string } {
   return { background: `rgba(${base},${(0.16 + a * 0.6).toFixed(2)})`, color: '#fff' };
 }
 
+/** Résumé de Warren (rendement depuis son début et S&P 500 sur la même période), pour se comparer à lui. */
+function useWarrenSummary() {
+  const [sum, setSum] = useState<{ warren: number; sp: number | null } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getJson<{ returnPct?: number; curve?: { b: number | null }[] }>('/api/bot', 30_000)
+      .then((d) => {
+        if (!alive || typeof d.returnPct !== 'number') return;
+        const bs = (d.curve ?? []).map((p) => p.b).filter((v): v is number => typeof v === 'number' && v > 0);
+        setSum({ warren: d.returnPct, sp: bs.length > 1 ? (bs[bs.length - 1] / bs[0] - 1) * 100 : null });
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+  return sum;
+}
+
 export function AnalysisPage({ quotes, portfolio, fx, equity, onOpen }: {
   quotes: Record<string, QuoteSnapshot>;
   portfolio: Portfolio;
@@ -277,15 +295,28 @@ export function AnalysisPage({ quotes, portfolio, fx, equity, onOpen }: {
   onOpen?: (symbol: string) => void;
 }) {
   const sectors = useMemo(() => {
-    const map = new Map<string, { sum: number; n: number; members: { symbol: string; ch: number }[] }>();
+    // Variation du secteur pondérée par les montants échangés (cours × volume) : les grosses valeurs pèsent plus que les petites.
+    const map = new Map<string, { w: number; sum: number; n: number }>();
     for (const a of ASSETS) {
-      const ch = quotes[a.symbol]?.changePct;
-      if (typeof ch !== 'number' || !Number.isFinite(ch)) continue;
-      const cur = map.get(a.sector) ?? { sum: 0, n: 0, members: [] };
-      cur.sum += ch; cur.n += 1; cur.members.push({ symbol: a.symbol, ch });
+      const q = quotes[a.symbol];
+      const ch = q?.changePct;
+      if (typeof ch !== 'number' || !Number.isFinite(ch) || a.sector === 'Indices / ETF') continue;
+      const w = q.last > 0 && q.volume > 0 ? q.last * q.volume : 1;
+      const cur = map.get(a.sector) ?? { w: 0, sum: 0, n: 0 };
+      cur.w += w; cur.sum += ch * w; cur.n += 1;
       map.set(a.sector, cur);
     }
-    return [...map.entries()].map(([name, v]) => ({ name, avg: v.sum / v.n, n: v.n, members: v.members })).sort((a, b) => b.avg - a.avg);
+    return [...map.entries()].map(([name, v]) => ({ name, avg: v.w > 0 ? v.sum / v.w : 0, n: v.n })).sort((a, b) => b.avg - a.avg);
+  }, [quotes]);
+
+  // Repères sectoriels : des ETF qui suivent un secteur entier (cours réels).
+  const etfs = useMemo(() => {
+    const list: [string, string][] = [
+      ['SMH', 'Semi-conducteurs'], ['SOXX', 'Semi-conducteurs (autre indice)'], ['XLK', 'Technologie'], ['XLF', 'Finance'],
+      ['XLE', 'Énergie'], ['XLV', 'Santé'], ['ARKK', 'Innovation'], ['VNQ', 'Immobilier'], ['USO', 'Pétrole'], ['GLD', 'Or'],
+      ['TLT', 'Obligations longues'], ['EEM', 'Marchés émergents'],
+    ];
+    return list.map(([symbol, label]) => ({ symbol, label, q: quotes[symbol] })).filter((x) => x.q && x.q.last > 0);
   }, [quotes]);
 
   const movers = useMemo(() => {
@@ -364,8 +395,13 @@ export function AnalysisPage({ quotes, portfolio, fx, equity, onOpen }: {
         </div>
       </div>
 
+      <VersusPanel portfolio={portfolio} equity={equity} fx={fx} quotes={quotes} />
+
+      <BadgesPanel portfolio={portfolio} equity={equity} />
+
       <div className="panel pad">
         <h3>Carte des secteurs (variation du jour)</h3>
+        <p className="muted ex-hint">Chaque secteur est pondéré par les montants échangés : les grandes valeurs comptent plus que les petites.</p>
         {sectors.length === 0 ? <div className="empty">Cours en cours de chargement…</div> : (
           <div className="ex-heat">
             {sectors.map((sec) => (
@@ -375,6 +411,20 @@ export function AnalysisPage({ quotes, portfolio, fx, equity, onOpen }: {
                 <small>{sec.n} valeurs</small>
               </div>
             ))}
+          </div>
+        )}
+        {etfs.length > 0 && (
+          <div className="ex-etf">
+            <h4>Repères par secteur (ETF, cours réels)</h4>
+            <div className="ex-etf-grid">
+              {etfs.map((x) => (
+                <button key={x.symbol} type="button" className="ex-etf-card" onClick={() => onOpen?.(x.symbol)}>
+                  <span className="muted">{x.label}</span>
+                  <strong>{x.symbol} · {usd2.format(x.q.last)}</strong>
+                  <span className={cls(x.q.changePct ?? 0)}>{x.q.changePct != null ? pct(x.q.changePct) : '—'}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {movers.up.length > 0 && (
@@ -455,6 +505,305 @@ export function AnalysisPage({ quotes, portfolio, fx, equity, onOpen }: {
 }
 
 /* ---------------------------------------------------------
+   DÉFIS DE LA SEMAINE ET BADGES (calculés sur ton compte)
+   --------------------------------------------------------- */
+
+function VersusPanel({ portfolio, equity, fx, quotes }: { portfolio: Portfolio; equity: EquityPoint[]; fx: number; quotes: Record<string, QuoteSnapshot> }) {
+  const sum = useWarrenSummary();
+  const [copied, setCopied] = useState(false);
+  const f = fx > 0 ? fx : 0.92;
+  const last = equity.length ? equity[equity.length - 1].v : 0;
+  const equityNow = last > 0 ? last : portfolio.cashEUR + portfolio.positions.reduce((a, p) => a + Math.abs(p.quantity) * (quotes[p.symbol]?.last ?? p.lastPriceUSD) * f / Math.max(1, p.leverage), 0);
+  const mine = equityNow > 0 ? (equityNow / STARTING_CASH - 1) * 100 : 0;
+
+  const text = `Sur Meridian (simulation, argent fictif), mon portefeuille est à ${eur0.format(equityNow)} (${pct(mine)})${sum ? ` ; Warren, le robot, est à ${pct(sum.warren)}` : ''}.`;
+  const share = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: 'Meridian', text });
+      else { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 2500); }
+    } catch { /* partage annulé */ }
+  };
+
+  const rows = [
+    { label: 'Toi', v: mine as number | null },
+    { label: 'Warren', v: sum ? sum.warren : null },
+    { label: 'S&P 500 (même période que Warren)', v: sum ? sum.sp : null },
+  ];
+  const max = Math.max(1, ...rows.map((r) => Math.abs(r.v ?? 0)));
+
+  return (
+    <div className="panel pad">
+      <h3>Toi, Warren et le S&amp;P 500</h3>
+      <div className="ex-bars">
+        {rows.map((r) => (
+          <div key={r.label} className="ex-vs-row">
+            <span>{r.label}</span>
+            <div className="ex-bar"><span style={{ width: `${r.v == null ? 0 : Math.min(100, (Math.abs(r.v) / max) * 100)}%`, background: (r.v ?? 0) >= 0 ? '#2ebd85' : '#f6465d' }} /></div>
+            <span className={`num ${cls(r.v ?? 0)}`}>{r.v == null ? '…' : pct(r.v)}</span>
+          </div>
+        ))}
+      </div>
+      {sum && <p className="muted ex-hint">{mine >= sum.warren ? 'Tu fais mieux que Warren depuis ton départ.' : 'Warren fait mieux que toi pour l’instant.'} Les périodes de départ diffèrent : c’est un repère, pas un classement.</p>}
+      <div className="ex-actions"><button type="button" className="btn" onClick={() => void share()}>{copied ? 'Texte copié !' : 'Partager ma performance'}</button></div>
+    </div>
+  );
+}
+
+function BadgesPanel({ portfolio, equity }: { portfolio: Portfolio; equity: EquityPoint[] }) {
+  const info = useMemo(() => {
+    const now = Date.now();
+    const weekAgo = now - 7 * 86400_000;
+    const week = equity.filter((p) => p.t >= weekAgo);
+    const base = week.length ? week[0].v : equity.length ? equity[0].v : 0;
+    const last = equity.length ? equity[equity.length - 1].v : 0;
+    const weekRet = base > 0 ? (last / base - 1) * 100 : 0;
+    let peak = -Infinity;
+    let dd = 0;
+    for (const p of week) { peak = Math.max(peak, p.v); if (peak > 0) dd = Math.max(dd, (1 - p.v / peak) * 100); }
+    const tradesWeek = portfolio.trades.filter((t) => t.closedAt >= weekAgo).length;
+    const sectors = new Set(portfolio.positions.map((p) => SECTOR_OF.get(p.symbol) ?? p.symbol)).size;
+
+    const ordered = portfolio.trades.slice().sort((a, b) => a.closedAt - b.closedAt);
+    let streak = 0;
+    let best = 0;
+    for (const t of ordered) { streak = t.pnlEUR > 0 ? streak + 1 : 0; best = Math.max(best, streak); }
+    const realized = portfolio.trades.reduce((s, t) => s + t.pnlEUR, 0);
+    const bestTrade = portfolio.trades.length ? Math.max(...portfolio.trades.map((t) => t.pnlEUR)) : 0;
+    const protectedAll = portfolio.positions.length > 0 && portfolio.positions.every((p) => p.stopLoss);
+
+    return { weekRet, dd, tradesWeek, sectors, best, realized, bestTrade, protectedAll, hasWeek: week.length >= 2 };
+  }, [portfolio, equity]);
+
+  const challenges = [
+    { label: 'Gagner 1 % cette semaine', value: info.weekRet, goal: 1, text: `${info.weekRet.toFixed(2).replace('.', ',')} % sur 7 jours`, done: info.hasWeek && info.weekRet >= 1 },
+    { label: 'Ne jamais reculer de plus de 3 %', value: Math.max(0, 3 - info.dd), goal: 3, text: `repli maximal ${info.dd.toFixed(2).replace('.', ',')} %`, done: info.hasWeek && info.dd < 3 },
+    { label: 'Clôturer 3 opérations', value: info.tradesWeek, goal: 3, text: `${info.tradesWeek} sur 3`, done: info.tradesWeek >= 3 },
+    { label: 'Répartir sur 3 secteurs', value: info.sectors, goal: 3, text: `${info.sectors} secteur(s) en portefeuille`, done: info.sectors >= 3 },
+  ];
+
+  const badges = [
+    { name: 'Premier pas', desc: 'Clôturer une première opération', got: portfolio.trades.length >= 1 },
+    { name: 'Habitué', desc: '10 opérations clôturées', got: portfolio.trades.length >= 10 },
+    { name: 'Dans le vert', desc: 'Résultat total des opérations positif', got: portfolio.trades.length > 0 && info.realized > 0 },
+    { name: 'Série de 3', desc: '3 gains d’affilée', got: info.best >= 3 },
+    { name: 'Gros coup', desc: 'Une opération à plus de 500 €', got: info.bestTrade >= 500 },
+    { name: 'À découvert', desc: 'Avoir clôturé une vente à découvert', got: portfolio.trades.some((t) => t.direction === 'SHORT') },
+    { name: 'Prudent', desc: 'Toutes les positions ouvertes ont un stop-loss', got: info.protectedAll },
+  ];
+
+  return (
+    <div className="panel pad">
+      <h3>Défis des 7 derniers jours</h3>
+      <div className="ex-chal">
+        {challenges.map((c) => (
+          <div key={c.label} className={`ex-chal-row${c.done ? ' done' : ''}`}>
+            <div className="ex-chal-top"><strong>{c.done ? '✓ ' : ''}{c.label}</strong><span className="muted">{c.text}</span></div>
+            <div className="ex-bar"><span style={{ width: `${Math.max(0, Math.min(100, (c.value / c.goal) * 100))}%` }} /></div>
+          </div>
+        ))}
+      </div>
+      <h3 className="ex-badges-title">Badges ({badges.filter((b) => b.got).length}/{badges.length})</h3>
+      <div className="ex-badges">
+        {badges.map((b) => (
+          <div key={b.name} className={`ex-badge${b.got ? ' got' : ''}`} title={b.desc}>
+            <strong>{b.got ? '★ ' : '☆ '}{b.name}</strong>
+            <small className="muted">{b.desc}</small>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
+   ÉTAT DU SYSTÈME (administrateur uniquement)
+   --------------------------------------------------------- */
+
+const SESSION_KEY = 'trading-station-session';
+function readSession(): { pseudo: string; pin: string } | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    return raw && typeof raw.pseudo === 'string' ? { pseudo: raw.pseudo, pin: typeof raw.pin === 'string' ? raw.pin : '' } : null;
+  } catch {
+    return null;
+  }
+}
+
+type AdminStatus = {
+  now: number;
+  server: { mode: string; role: string; instance: string; uptime: number; rssMB: number; heapMB: number; load1: number; cpus: number; node: string; accounts: number; dirty: number; storage: string };
+  quotes: { ok: boolean; count: number; updatedAt: number; error: string | null; feed: string };
+  db: { configured: boolean; ok: boolean; ms: number | null; error: string | null };
+  leader: { holder: string; alive: boolean; url: string | null; since: string | null } | null;
+  warrenServer: { reachable: boolean; self: boolean; ms: number | null; mode?: string | null; role?: string | null; uptime?: number | null; url?: string; error?: string } | null;
+  warren: { version?: string; lastRun?: number | string | null; note: string; backtesting: boolean; equity?: number; positions: number; genomesTested: number };
+};
+
+async function fetchStatus(): Promise<AdminStatus> {
+  const sess = readSession();
+  const res = await fetch('/api/admin/status', {
+    signal: AbortSignal.timeout(25_000),
+    headers: { Accept: 'application/json', 'X-Pseudo': sess?.pseudo ?? '', 'X-Pin': sess?.pin ?? '' },
+  });
+  if (!res.ok) throw new Error(String(res.status));
+  return (await res.json()) as AdminStatus;
+}
+
+/** Vrai seulement si le serveur confirme que le compte connecté est l'administrateur (ADMIN_PSEUDO + PIN). */
+export function useIsAdmin(pseudo: string | undefined) {
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setAdmin(false);
+    if (!pseudo) return;
+    fetchStatus().then(() => { if (alive) setAdmin(true); }).catch(() => { if (alive) setAdmin(false); });
+    return () => { alive = false; };
+  }, [pseudo]);
+  return admin;
+}
+
+function dur(sec: number | null | undefined) {
+  if (sec == null) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return d ? `${d} j ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+
+export function StatusPage() {
+  const [st, setSt] = useState<AdminStatus | null>(null);
+  const [error, setError] = useState('');
+  const [at, setAt] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const d = await fetchStatus();
+        if (alive) { setSt(d); setError(''); setAt(Date.now()); }
+      } catch (e) {
+        if (alive) setError('Impossible de lire l’état (serveur lent ou accès refusé). Nouvel essai automatique…');
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 15_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  const Light = ({ ok, warn }: { ok: boolean; warn?: boolean }) => (
+    <span className={`ex-light ${ok ? (warn ? 'warn' : 'ok') : 'ko'}`} aria-hidden="true" />
+  );
+  const quotesAge = st ? Math.round((st.now - st.quotes.updatedAt) / 1000) : 0;
+
+  return (
+    <section className="stack">
+      <div className="page-head">
+        <div>
+          <h1>État du système</h1>
+          <p className="page-sub">Réservé à l’administrateur. Mise à jour toutes les 15 secondes{at ? ` · dernière à ${new Date(at).toLocaleTimeString('fr-FR')}` : ''}.</p>
+        </div>
+      </div>
+      {error && <div className="panel pad muted">{error}</div>}
+      {!st && !error && <div className="panel pad muted">Chargement…</div>}
+      {st && (
+        <>
+          <div className="ex-status-grid">
+            <div className="panel pad">
+              <h3><Light ok /> Ce serveur</h3>
+              <p className="muted ex-hint">Mode « {st.server.mode} » · rôle {st.server.role}</p>
+              <ul className="ex-list">
+                <li>Actif depuis <strong>{dur(st.server.uptime)}</strong></li>
+                <li>Mémoire : <strong>{st.server.rssMB} Mo</strong> (utilisée {st.server.heapMB} Mo)</li>
+                <li>Charge processeur : <strong>{st.server.load1}</strong> sur {st.server.cpus} cœur(s)</li>
+                <li>{st.server.accounts} comptes en mémoire · {st.server.dirty} en attente d’enregistrement</li>
+                <li>Node {st.server.node}</li>
+              </ul>
+            </div>
+
+            <div className="panel pad">
+              <h3><Light ok={st.db.ok} /> Base de données</h3>
+              <ul className="ex-list">
+                <li>{st.db.configured ? (st.db.ok ? <>Connectée · réponse en <strong>{st.db.ms} ms</strong></> : <>Erreur : {st.db.error}</>) : 'Non configurée : les données sont perdues au redémarrage.'}</li>
+                <li>Stockage : {st.server.storage}</li>
+                <li>Serveur Warren (bail) : {st.leader ? <>{st.leader.alive ? 'actif' : 'expiré'} · {st.leader.holder}</> : '—'}</li>
+              </ul>
+            </div>
+
+            <div className="panel pad">
+              <h3><Light ok={Boolean(st.warrenServer?.reachable)} warn={(st.warrenServer?.ms ?? 0) > 3000} /> Serveur de Warren</h3>
+              {!st.warrenServer ? <p className="muted ex-hint">Adresse du serveur Warren inconnue (PUBLIC_URL manquant côté Warren ?).</p> : (
+                <ul className="ex-list">
+                  <li>{st.warrenServer.reachable ? <>Joignable{st.warrenServer.self ? ' (c’est ce serveur)' : <> · réponse en <strong>{st.warrenServer.ms} ms</strong></>}</> : <>Injoignable{st.warrenServer.error ? ` : ${st.warrenServer.error}` : ''}</>}</li>
+                  <li>Mode {st.warrenServer.mode ?? '—'} · rôle {st.warrenServer.role ?? '—'}</li>
+                  <li>Actif depuis <strong>{dur(st.warrenServer.uptime)}</strong></li>
+                  {st.warrenServer.url && <li className="muted">{st.warrenServer.url}</li>}
+                </ul>
+              )}
+            </div>
+
+            <div className="panel pad">
+              <h3><Light ok={st.quotes.ok && quotesAge < 180} warn={quotesAge > 60} /> Cours de bourse</h3>
+              <ul className="ex-list">
+                <li>{st.quotes.count} valeurs en mémoire · flux {st.quotes.feed}</li>
+                <li>Dernière mise à jour : il y a <strong>{quotesAge} s</strong></li>
+                {st.quotes.error && <li className="down">{st.quotes.error}</li>}
+              </ul>
+            </div>
+
+            <div className="panel pad">
+              <h3><Light ok={Boolean(st.warren.backtesting) || st.warren.positions >= 0} /> Warren</h3>
+              <ul className="ex-list">
+                <li>Version {st.warren.version ?? '—'} · {st.warren.backtesting ? 'entraînement en cours' : 'en attente'}</li>
+                <li>Capital : <strong>{st.warren.equity != null ? eur0.format(st.warren.equity) : '—'}</strong> · {st.warren.positions} position(s)</li>
+                <li>{big(st.warren.genomesTested)} combinaisons testées</li>
+                {st.warren.note && <li className="muted">{st.warren.note}</li>}
+              </ul>
+            </div>
+          </div>
+          <p className="muted ex-hint">Le nombre d’opérations de la base se consulte sur la console du fournisseur (Prisma), pas ici.</p>
+        </>
+      )}
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------
+   BANDEAU « SERVEUR EN VEILLE / INJOIGNABLE »
+   --------------------------------------------------------- */
+
+export function ServerBanner() {
+  const [down, setDown] = useState(false);
+  const fails = useRef(0);
+
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      if (document.hidden) return;
+      try {
+        const r = await fetch('/healthz', { signal: AbortSignal.timeout(9000), cache: 'no-store' });
+        if (!r.ok) throw new Error('hs');
+        fails.current = 0;
+        if (alive) setDown(false);
+      } catch {
+        fails.current += 1;
+        if (alive && fails.current >= 2) setDown(true);
+      }
+    };
+    const timer = window.setInterval(() => void check(), 30_000);
+    const online = () => void check();
+    window.addEventListener('online', online);
+    return () => { alive = false; window.clearInterval(timer); window.removeEventListener('online', online); };
+  }, []);
+
+  if (!down) return null;
+  return (
+    <div className="ex-banner" role="status">
+      Le serveur se réveille ou ne répond pas pour le moment. Ça peut prendre jusqu’à une minute : le site réessaie tout seul.
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------
    WARREN : comment il pense (vue publique)
    --------------------------------------------------------- */
 
@@ -464,6 +813,9 @@ type BotPublic = {
   regime?: { name?: string; volatile?: boolean } | null;
   positions?: { symbol: string; name: string | null; quantity: number; averagePriceUSD: number; lastPriceUSD: number; strategy: string | null; openedAt: number | null }[];
   log?: BotLog[];
+  curve?: CurvePoint[];
+  stats?: { initial?: number; cash?: number; positionsValue?: number; exposurePct?: number; unrealized?: number; realized?: number; gains?: number; losses?: number };
+  closed?: { symbol: string; direction: string; entryUSD: number; exitUSD: number; pnlEUR: number | null; closedAt: number | null }[];
   learning?: { conditions: number; genomesTested: number; simulations: number; mcPaths: number; trainings: number; library: number; crisisWindows: number; longSymbols: number; backtesting?: boolean };
 };
 
@@ -524,10 +876,32 @@ export function WarrenThinkPage({ onOpen }: { onOpen?: (symbol: string) => void 
             {bot.note && <p className="ex-now"><span className="muted">En ce moment :</span> {bot.note}</p>}
           </div>
 
+          {bot.curve && bot.curve.length >= 2 && (
+            <div className="panel pad">
+              <WarrenCurve points={bot.curve} />
+            </div>
+          )}
+
+          <CopySimulation curve={bot.curve} equity={bot.equity} />
+
+          {bot.stats && (
+            <div className="panel pad">
+              <h3>Bilan du portefeuille</h3>
+              <div className="ex-kpis">
+                <div><span className="muted">Liquidités</span><strong>{bot.stats.cash != null ? eur0.format(bot.stats.cash) : '—'}</strong></div>
+                <div><span className="muted">Investi</span><strong>{bot.stats.positionsValue != null ? eur0.format(bot.stats.positionsValue) : '—'}</strong></div>
+                <div><span className="muted">Part investie</span><strong>{bot.stats.exposurePct != null ? `${bot.stats.exposurePct} %` : '—'}</strong></div>
+                <div><span className="muted">Gains latents</span><strong className={cls(bot.stats.unrealized ?? 0)}>{bot.stats.unrealized != null ? eur0.format(bot.stats.unrealized) : '—'}</strong></div>
+                <div><span className="muted">Gains réalisés</span><strong className={cls(bot.stats.realized ?? 0)}>{bot.stats.realized != null ? eur0.format(bot.stats.realized) : '—'}</strong></div>
+                <div><span className="muted">Repli depuis le sommet</span><strong>{bot.drawdown != null ? `${String(bot.drawdown).replace('.', ',')} %` : '—'}</strong></div>
+              </div>
+            </div>
+          )}
+
           <div className="panel pad">
             <h3>Positions ouvertes</h3>
             {!bot.positions?.length ? <div className="empty">Aucune position : Warren attend une bonne occasion.</div> : (
-              <table className="table">
+              <div className="ex-scroll"><table className="table">
                 <thead><tr><th>Valeur</th><th>Sens</th><th>Stratégie</th><th className="num">Entrée</th><th className="num">Cours</th><th className="num">Résultat</th></tr></thead>
                 <tbody>
                   {bot.positions.map((p) => {
@@ -549,12 +923,45 @@ export function WarrenThinkPage({ onOpen }: { onOpen?: (symbol: string) => void 
                     );
                   })}
                 </tbody>
-              </table>
+              </table></div>
             )}
           </div>
 
+          {bot.closed && bot.closed.length > 0 && (
+            <div className="panel pad">
+              <h3>Dernières opérations clôturées</h3>
+              <div className="ex-scroll"><table className="table">
+                <thead><tr><th>Valeur</th><th>Sens</th><th className="num">Entrée</th><th className="num">Sortie</th><th className="num">Résultat</th><th className="num">Date</th></tr></thead>
+                <tbody>
+                  {bot.closed.slice(0, 15).map((c, k) => (
+                    <tr key={`${c.symbol}-${c.closedAt}-${k}`}>
+                      <td>
+                        <button type="button" className="pos-link" onClick={() => onOpen?.(c.symbol)}>
+                          <strong>{c.symbol}</strong><span className="pos-name">{NAME_OF.get(c.symbol)}</span>
+                        </button>
+                      </td>
+                      <td>{c.direction === 'SHORT' ? 'Vente' : 'Achat'}</td>
+                      <td className="num">{usd2.format(c.entryUSD)}</td>
+                      <td className="num">{usd2.format(c.exitUSD)}</td>
+                      <td className={`num ${cls(c.pnlEUR ?? 0)}`}>{c.pnlEUR != null ? eur2.format(c.pnlEUR) : '—'}</td>
+                      <td className="num">{c.closedAt ? new Date(c.closedAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </div>
+          )}
+
           <div className="panel pad">
-            <h3>Ses dernières décisions</h3>
+            <div className="ex-row-head">
+              <h3>Ses dernières décisions</h3>
+              {bot.log && bot.log.length > 0 && (
+                <button type="button" className="btn" onClick={() => downloadCsv('journal-warren.csv', [
+                  ['Date', 'Valeur', 'Action', 'Raison'],
+                  ...(bot.log ?? []).map((l) => [new Date(l.t).toISOString(), l.symbol ?? '', l.action, l.reason ?? '']),
+                ])}>Exporter (CSV)</button>
+              )}
+            </div>
             {!bot.log?.length ? <div className="empty">Pas encore de décision.</div> : (
               <ul className="ex-timeline">
                 {bot.log.slice(0, 25).map((l, k) => (
@@ -600,6 +1007,74 @@ export function WarrenThinkPage({ onOpen }: { onOpen?: (symbol: string) => void 
         <p className="muted ex-hint">Warren est un projet pédagogique : il trade en simulation avec de l’argent fictif. Rien ici n’est un conseil en investissement.</p>
       </div>
     </section>
+  );
+}
+
+/* ---------------------------------------------------------
+   COPIER WARREN (simulation, argent fictif)
+   --------------------------------------------------------- */
+
+const COPY_KEY = 'meridian.copy.v1';
+const COPY_FEE = 0.1; // frais de performance fictifs : 10 % des gains
+
+function CopySimulation({ curve, equity }: { curve?: CurvePoint[]; equity?: number }) {
+  const [amount, setAmount] = useState('1000');
+  const [copy, setCopy] = useState<{ amount: number; startE: number; startT: number } | null>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(COPY_KEY) || 'null');
+      return raw && raw.amount > 0 && raw.startE > 0 ? raw : null;
+    } catch {
+      return null;
+    }
+  });
+  const nowE = curve && curve.length ? curve[curve.length - 1].e : equity ?? 0;
+
+  const start = () => {
+    const a = Number(amount.replace(',', '.'));
+    if (!(a > 0) || !(nowE > 0)) return;
+    const next = { amount: Math.min(a, 1_000_000), startE: nowE, startT: Date.now() };
+    setCopy(next);
+    try { localStorage.setItem(COPY_KEY, JSON.stringify(next)); } catch { /* ignoré */ }
+  };
+  const stop = () => {
+    setCopy(null);
+    try { localStorage.removeItem(COPY_KEY); } catch { /* ignoré */ }
+  };
+
+  const gross = copy && nowE > 0 ? copy.amount * (nowE / copy.startE) : 0;
+  const gain = copy ? gross - copy.amount : 0;
+  const fee = gain > 0 ? gain * COPY_FEE : 0;
+
+  return (
+    <div className="panel pad">
+      <h3>Copier Warren (simulation)</h3>
+      <p className="muted ex-hint">
+        Imagine que tu confies une somme <strong>fictive</strong> à Warren : on suit son évolution depuis le moment où tu commences. Aucun argent réel n’est utilisé ni accepté sur ce site.
+      </p>
+      {!copy ? (
+        <div className="ex-form">
+          <label>
+            <span className="muted">Somme fictive (€)</span>
+            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </label>
+          <button type="button" className="btn btn-primary" onClick={start} disabled={!(nowE > 0)}>Commencer la copie</button>
+        </div>
+      ) : (
+        <>
+          <div className="ex-kpis">
+            <div><span className="muted">Mise de départ</span><strong>{eur0.format(copy.amount)}</strong></div>
+            <div><span className="muted">Valeur actuelle</span><strong>{eur2.format(gross)}</strong></div>
+            <div><span className="muted">Gain ou perte</span><strong className={cls(gain)}>{eur2.format(gain)} ({pct(copy.amount > 0 ? (gain / copy.amount) * 100 : 0)})</strong></div>
+            <div><span className="muted">Frais de performance fictifs (10 % des gains)</span><strong>{eur2.format(fee)}</strong></div>
+            <div><span className="muted">Pour toi, après frais</span><strong className={cls(gain - fee)}>{eur2.format(copy.amount + gain - fee)}</strong></div>
+            <div><span className="muted">Depuis le</span><strong>{new Date(copy.startT).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })}</strong></div>
+          </div>
+          <div className="ex-actions">
+            <button type="button" className="btn" onClick={stop}>Arrêter la copie</button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

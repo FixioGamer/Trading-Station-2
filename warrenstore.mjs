@@ -91,7 +91,38 @@ async function q(text, params = []) {
   }
 }
 
+/* Écritures groupées : décisions, événements et trades fictifs sont mis en file puis envoyés en une seule requête
+   toutes les 30 secondes, au lieu d'une requête par ligne (la base gratuite limite le nombre d'opérations). */
+const BATCH_MS = 30_000;
+const BATCH_MAX = 5000;
+const batches = {
+  shadow: { rows: [], sql: 'INSERT INTO warren_shadow_trades (strat, symbol, dir, entry, exit, pnl, r, reason, t0, t1) VALUES', tail: ' ON CONFLICT DO NOTHING', cols: 10 },
+  decision: { rows: [], sql: 'INSERT INTO warren_decisions (at, symbol, action, reason) VALUES', tail: '', cols: 4 },
+  event: { rows: [], sql: 'INSERT INTO warren_events (at, level, text) VALUES', tail: '', cols: 3 },
+};
+
+function enqueue(kind, params) {
+  const b = batches[kind];
+  b.rows.push(params);
+  if (b.rows.length > BATCH_MAX) b.rows.splice(0, b.rows.length - BATCH_MAX);
+  return Promise.resolve(null);
+}
+
+async function flushBatches() {
+  if (!pool) return;
+  for (const b of Object.values(batches)) {
+    while (b.rows.length) {
+      const chunk = b.rows.splice(0, 400);
+      const values = chunk.map((_, r) => `(${Array.from({ length: b.cols }, (__, c) => `$${r * b.cols + c + 1}`).join(',')})`).join(',');
+      const res = await q(`${b.sql} ${values}${b.tail}`, chunk.flat());
+      if (res === null) { b.rows.unshift(...chunk); break; } // base indisponible : on réessaiera au prochain passage
+    }
+  }
+}
+setInterval(() => void flushBatches(), BATCH_MS).unref();
+
 export const warrenDb = {
+  flush: flushBatches,
   get ready() {
     return Boolean(pool);
   },
@@ -138,18 +169,15 @@ export const warrenDb = {
   },
 
   shadowTrade(t) {
-    return q(
-      'INSERT INTO warren_shadow_trades (strat, symbol, dir, entry, exit, pnl, r, reason, t0, t1) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING',
-      [t.strat, t.symbol, t.dir, t.entry, t.exit, t.pnl, t.R, t.reason, ts(t.t0), ts(t.t1)],
-    );
+    return enqueue('shadow', [t.strat, t.symbol, t.dir, t.entry, t.exit, t.pnl, t.R, t.reason, ts(t.t0), ts(t.t1)]);
   },
 
   decision(d) {
-    return q('INSERT INTO warren_decisions (at, symbol, action, reason) VALUES ($1,$2,$3,$4)', [ts(d.t) ?? new Date().toISOString(), d.symbol, d.action, d.reason]);
+    return enqueue('decision', [ts(d.t) ?? new Date().toISOString(), d.symbol, d.action, d.reason]);
   },
 
   event(e) {
-    return q('INSERT INTO warren_events (at, level, text) VALUES ($1,$2,$3)', [ts(e.t) ?? new Date().toISOString(), e.level, e.text]);
+    return enqueue('event', [ts(e.t) ?? new Date().toISOString(), e.level, e.text]);
   },
 
   analysis(a) {

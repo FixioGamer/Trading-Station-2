@@ -57,15 +57,6 @@ const ROUTES: [number, number][] = [
   [0, 1], [1, 2], [2, 3], [1, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [0, 10], [3, 11], [0, 12], [12, 8], [10, 11], [2, 7],
 ];
 
-const STEPS = [
-  'Ouverture des places financières',
-  'Synchronisation des cours',
-  'Chargement du carnet d’ordres',
-  'Calcul des indicateurs',
-  'Prêt',
-];
-
-const DURATION = 5200;
 const D2R = Math.PI / 180;
 
 type Vec = [number, number, number];
@@ -120,6 +111,9 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
   const [progress, setProgress] = useState(0);
   const [city, setCity] = useState(CITIES[0]);
+  const progRef = useRef(0); // progression réelle (0 à 100), alimentée par le vrai chargement
+  const [label, setLabel] = useState('Réveil du serveur');
+  const [slow, setSlow] = useState(false);
 
   const reduced =
     typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -131,17 +125,77 @@ export default function Intro({ onDone }: { onDone: () => void }) {
     window.setTimeout(onDone, 650);
   }, [onDone]);
 
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
+
+  /* Vrai chargement : on réveille le serveur et on précharge les données pendant que l'animation tourne.
+     La progression affichée est celle du travail réellement accompli. Entrée, Échap, Espace ou un clic permettent de passer. */
   useEffect(() => {
-    const timer = window.setTimeout(finish, reduced ? 1400 : DURATION);
+    let dead = false;
+    const t0 = performance.now();
+    const MIN_MS = reduced ? 1200 : 3200;
+    const CAP_MS = 80_000;
+    const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+    const ping = async (path: string, ms: number) => {
+      try {
+        const res = await fetch(path, { signal: AbortSignal.timeout(ms), cache: 'no-store' });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    };
+
+    let ceil = 0;
+    const creep = window.setInterval(() => {
+      if (progRef.current < ceil) progRef.current += (ceil - progRef.current) * 0.04;
+    }, 120);
+
+    const step = async (name: string, from: number, to: number, job: () => Promise<void>) => {
+      if (dead) return;
+      setLabel(name);
+      progRef.current = Math.max(progRef.current, from);
+      ceil = to - 1;
+      await job();
+      progRef.current = to;
+    };
+
+    void (async () => {
+      await step('Réveil du serveur', 0, 40, async () => {
+        for (let i = 0; i < 32 && !dead; i += 1) {
+          if (await ping('/healthz', 8000)) return;
+          if (i === 4) setSlow(true);
+          await wait(2000);
+        }
+      });
+      await step('Synchronisation des cours', 40, 65, async () => {
+        for (let i = 0; i < 12 && !dead; i += 1) {
+          if (await ping('/api/snapshots?symbols=AAPL,MSFT,NVDA,SPY,QQQ', 10_000)) return;
+          await wait(1500);
+        }
+      });
+      await step('Classement et robot Warren', 65, 92, async () => {
+        await Promise.allSettled([ping('/api/leaderboard', 20_000), ping('/api/bot', 25_000)]);
+      });
+      await step('Prêt', 92, 100, async () => undefined);
+      const left = MIN_MS - (performance.now() - t0);
+      if (left > 0) await wait(left);
+      if (!dead) finishRef.current();
+    })();
+
+    const cap = window.setTimeout(() => {
+      if (!dead) finishRef.current();
+    }, CAP_MS);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ') finish();
+      if (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ') finishRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => {
-      window.clearTimeout(timer);
+      dead = true;
+      window.clearInterval(creep);
+      window.clearTimeout(cap);
       window.removeEventListener('keydown', onKey);
     };
-  }, [finish, reduced]);
+  }, [reduced]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -229,7 +283,6 @@ export default function Intro({ onDone }: { onDone: () => void }) {
 
     const frame = (now: number) => {
       const t = now - start;
-      const k = Math.min(1, t / DURATION);
       const ease = 1 - Math.pow(1 - Math.min(1, t / 2400), 3);
       const rot = startRot + (reduced ? 0 : t * 0.00032) + (1 - ease) * 0.9;
 
@@ -508,7 +561,7 @@ export default function Intro({ onDone }: { onDone: () => void }) {
         setCity((prev) => (prev === CITIES[best] ? prev : CITIES[best]));
       }
 
-      const p = Math.round(k * 100);
+      const p = Math.min(100, Math.round(progRef.current));
       if (p !== lastProgress) {
         lastProgress = p;
         setProgress(p);
@@ -523,8 +576,6 @@ export default function Intro({ onDone }: { onDone: () => void }) {
       window.removeEventListener('resize', resize);
     };
   }, [reduced]);
-
-  const stepIndex = Math.min(STEPS.length - 1, Math.floor((progress / 100) * STEPS.length));
 
   return (
     <div
@@ -558,7 +609,7 @@ export default function Intro({ onDone }: { onDone: () => void }) {
 
       <div className="gx-bottom">
         <div className="gx-meta">
-          <span>{STEPS[stepIndex]}…</span>
+          <span>{slow && progress < 40 ? 'Le serveur se réveille, cela peut prendre une minute…' : `${label}…`}</span>
           <span className="gx-city">
             {city.name} <b>{city.tag}</b>
           </span>

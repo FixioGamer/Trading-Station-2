@@ -104,13 +104,13 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './refcharts';
-import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, WarrenThinkPage, useAlerts } from './Extras';
-import { Logo } from './logo';
+import RefChart from './RefChart';
+import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
+import { Logo } from './Logo';
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren';
+type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'etat';
 type AppSettings = Settings & { showInRanking?: boolean };
 
 type LbEntry = {
@@ -1011,6 +1011,12 @@ function App() {
   }, []);
 
   const alertsApi = useAlerts(quoteCache, notify);
+  const isAdmin = useIsAdmin(session?.pseudo);
+
+  // Sur téléphone la barre d'onglets défile : l'onglet actif est ramené au centre.
+  useEffect(() => {
+    document.querySelector('.tabs .tab.active')?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  }, [activeTab, isAdmin]);
 
   const ingestNotices = useCallback(
     (list: ServerNotice[], initial: boolean, pseudo: string) => {
@@ -2452,6 +2458,7 @@ function App() {
     { id: 'analyse', label: 'Analyse' },
     { id: 'alertes', label: 'Alertes' },
     { id: 'warren', label: 'Warren' },
+    ...(isAdmin ? [{ id: 'etat' as AppTab, label: 'État' }] : []),
   ];
 
   const overlayOptions = [
@@ -4054,6 +4061,8 @@ function App() {
         {activeTab === 'alertes' && <AlertsPage quotes={quoteCache} alertsApi={alertsApi} onOpen={openChartOf} />}
 
         {activeTab === 'warren' && <WarrenThinkPage onOpen={openChartOf} />}
+
+        {activeTab === 'etat' && isAdmin && <StatusPage />}
       </main>
 
       <GuidedTour />

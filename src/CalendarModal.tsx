@@ -904,9 +904,9 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
 
 
 /** Courbe d'évolution du capital de Warren (vue publique) : dégradé, comparaison au S&P 500, infobulle au survol. */
-type CurvePoint = { t: number; e: number; b: number | null };
+export type CurvePoint = { t: number; e: number; b: number | null };
 
-function WarrenCurve({ points }: { points: CurvePoint[] }) {
+export function WarrenCurve({ points }: { points: CurvePoint[] }) {
   const [range, setRange] = useState<'all' | '7d' | '24h'>('all');
   const [hover, setHover] = useState<number | null>(null);
   const boxRef = useRef<SVGSVGElement | null>(null);

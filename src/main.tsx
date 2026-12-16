@@ -4,7 +4,8 @@ import './index.css'
 import App from './App.tsx'
 import Intro from './Intro'
 import StationAI from './StationAI'
-import './Pro.css'
+import { ServerBanner } from './Extras'
+import './pro.css'
 
 const INTRO_KEY = 'ts-intro-seen';
 
@@ -22,6 +23,7 @@ function Root() {
     <>
       <App />
       <StationAI />
+      <ServerBanner />
       {intro && (
         <Intro
           onDone={() => {

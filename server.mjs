@@ -37,6 +37,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
@@ -1746,7 +1747,12 @@ function freshAccount(pseudo, pin) {
 
 let flushing = false;
 
-async function flushDirty() {
+// Le compte de Warren change en permanence (compteurs d'entraînement, journal) : on ne l'écrit en base qu'une fois par minute
+// (WARREN_FLUSH_SECONDS), sauf à l'arrêt du serveur. Les joueurs, eux, restent sauvegardés toutes les 3 secondes.
+const BOT_FLUSH_MS = Math.max(3, Number(process.env.WARREN_FLUSH_SECONDS ?? 60)) * 1000;
+const lastFlushAt = new Map();
+
+async function flushDirty(force = false) {
   if (flushing) return;
   flushing = true;
 
@@ -1755,6 +1761,11 @@ async function flushDirty() {
       const account = accounts.get(pseudo);
       dirty.delete(pseudo);
       if (!account || !owns(account)) continue; // chaque serveur n'écrit que les comptes dont il est propriétaire
+      if (account.isBot && !force && Date.now() - (lastFlushAt.get(pseudo) ?? 0) < BOT_FLUSH_MS) {
+        dirty.add(pseudo);
+        continue;
+      }
+      lastFlushAt.set(pseudo, Date.now());
 
       try {
         await storeSave(account);
@@ -2443,6 +2454,68 @@ app.get('/api/bot/admin/store', async (req, res) => {
   res.json({ database: Boolean(pool), ready: warrenDb.ready, lastError: warrenDb.lastError, counts: await warrenDb.counts(), leader, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID });
 });
 
+/* Page d'état (administrateur uniquement) : santé de ce serveur, de la base et du serveur Warren. */
+app.get('/api/admin/status', async (req, res) => {
+  if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
+  res.set('Cache-Control', 'no-store');
+
+  let db = { configured: Boolean(pool), ok: false, ms: null, error: null };
+  if (pool) {
+    const t0 = Date.now();
+    try {
+      await pool.query('SELECT 1');
+      db = { configured: true, ok: true, ms: Date.now() - t0, error: null };
+    } catch (error) {
+      db = { configured: true, ok: false, ms: null, error: String(error.message).slice(0, 160) };
+    }
+  }
+
+  let leader = null;
+  try { if (pool) leader = await leaderInfo(pool); } catch { /* sans base */ }
+
+  // Serveur Warren : si ce serveur n'est pas celui de Warren, on l'interroge directement.
+  let warrenServer = null;
+  const target = isPrimary ? null : leaderUrl;
+  if (isPrimary) {
+    warrenServer = { reachable: true, self: true, ms: 0, mode: SPLIT, role: 'leader', uptime: Math.round(process.uptime()) };
+  } else if (target) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${target}/healthz`, { signal: AbortSignal.timeout(8000) });
+      const j = r.ok ? await r.json() : null;
+      warrenServer = { reachable: r.ok, self: false, ms: Date.now() - t0, mode: j?.mode ?? null, role: j?.role ?? null, uptime: j?.uptime ?? null, url: target };
+    } catch (error) {
+      warrenServer = { reachable: false, self: false, ms: null, error: String(error.message).slice(0, 120), url: target };
+    }
+  }
+
+  let view = bot.publicView();
+  if (!isPrimary && target && warrenServer?.reachable) {
+    try {
+      const r = await fetch(`${target}/api/bot`, { signal: AbortSignal.timeout(10_000) });
+      if (r.ok) view = await r.json();
+    } catch { /* on garde la vue locale */ }
+  }
+  const mem = process.memoryUsage();
+  res.json({
+    now: Date.now(),
+    server: {
+      mode: SPLIT, role: isPrimary ? 'leader' : 'veille', instance: INSTANCE_ID, uptime: Math.round(process.uptime()),
+      rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576),
+      load1: Math.round(os.loadavg()[0] * 100) / 100, cpus: os.cpus().length, node: process.version,
+      accounts: accounts.size, dirty: dirty.size, storage: pool ? 'postgres' : 'fichiers (temporaire)',
+    },
+    quotes: { ok: quoteStatus.ok, count: quoteCache.size, updatedAt: quoteStatus.updatedAt, error: quoteStatus.error, feed: FEED },
+    db,
+    leader: leader ? { holder: leader.holder, alive: Boolean(leader.alive), url: leader.url ?? null, since: leader.since ?? null } : null,
+    warrenServer,
+    warren: {
+      version: view.version, lastRun: view.lastRun ?? null, note: view.note ?? '', backtesting: Boolean(view.learning?.backtesting),
+      equity: view.equity, positions: view.positions?.length ?? 0, genomesTested: view.learning?.genomesTested ?? 0,
+    },
+  });
+});
+
 app.post('/api/bot/admin/backtest', (req, res) => {
   if (!adminAccount(req)) return bad(res, 'Accès réservé à l’administrateur.', 403);
   res.json({ ok: bot.admin.runBacktest() });
@@ -2475,12 +2548,12 @@ async function refreshLeaderUrl() {
   } catch { /* on garde la valeur précédente */ }
 }
 await refreshLeaderUrl();
-// Serveur en veille : image des comptes rechargée depuis la base toutes les 10 s (classement, Warren et portefeuilles à jour).
+// Serveur en veille : image des comptes rechargée depuis la base toutes les 30 s (120 s sur le serveur Warren) (classement, Warren et portefeuilles à jour).
 setInterval(() => {
   if (!pool || (SPLIT === 'all' && isPrimary)) return;
   void refreshLeaderUrl();
   void loadAccounts(true).catch((error) => console.warn('Rechargement des comptes :', error.message));
-}, 10_000).unref();
+}, Math.max(10, Number(process.env.WARREN_MIRROR_SECONDS ?? (SPLIT === 'bot' ? 120 : 30))) * 1000).unref(); // limite le nombre de lectures en base
 
 setInterval(async () => {
   if (SPLIT === 'accounts') return;
@@ -2488,7 +2561,7 @@ setInterval(async () => {
     const now = await tryLead(pool);
     if (now !== isPrimary) {
       console.warn(now ? 'Le leader précédent a disparu : redémarrage pour devenir leader avec un état à jour…' : 'Un serveur prioritaire (en ligne) a pris la main : ce serveur redémarre en veille.');
-      await flushDirty();
+      await flushDirty(true);
       if (now) await releaseLead(pool).catch(() => {}); // libère le bail : le serveur relancé le reprend aussitôt
       process.exit(75); // l'hébergeur (Docker / Render / Fly) relance le serveur automatiquement
     }
@@ -2499,7 +2572,8 @@ setInterval(async () => {
 setInterval(() => void refreshFx(), 3 * 3600_000).unref();
 
 async function shutdown() {
-  await flushDirty();
+  await flushDirty(true);
+  await warrenDb.flush().catch(() => {});
   await releaseLead(pool);
   process.exit(0);
 }
