@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
    par des arcs, titre et chargement. Aucun fichier externe :
    les continents sont dessinés une fois dans un masque caché,
    puis échantillonnés pour fabriquer le globe en points.
-   Clic, Entrée, Espace ou Échap pour passer.
+   L’intro ne peut pas être passée.
    ========================================================= */
 
 type LL = [number, number]; // [longitude, latitude]
@@ -129,7 +129,7 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   finishRef.current = finish;
 
   /* Vrai chargement : on réveille le serveur et on précharge les données pendant que l'animation tourne.
-     La progression affichée est celle du travail réellement accompli. Entrée, Échap, Espace ou un clic permettent de passer. */
+     La progression affichée est celle du travail réellement accompli. L'intro ne peut pas être passée. */
   useEffect(() => {
     let dead = false;
     const t0 = performance.now();
@@ -185,15 +185,10 @@ export default function Intro({ onDone }: { onDone: () => void }) {
     const cap = window.setTimeout(() => {
       if (!dead) finishRef.current();
     }, CAP_MS);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ') finishRef.current();
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
       dead = true;
       window.clearInterval(creep);
       window.clearTimeout(cap);
-      window.removeEventListener('keydown', onKey);
     };
   }, [reduced]);
 
@@ -582,7 +577,6 @@ export default function Intro({ onDone }: { onDone: () => void }) {
       className={`gx-intro${leaving ? ' leaving' : ''}`}
       role="dialog"
       aria-label="Chargement de Meridian"
-      onClick={finish}
     >
       <style>{INTRO_CSS}</style>
       <canvas ref={canvasRef} className="gx-canvas" />
@@ -595,7 +589,6 @@ export default function Intro({ onDone }: { onDone: () => void }) {
           </svg>
           Meridian
         </span>
-        <span className="gx-skip">Passer · Entrée</span>
       </div>
 
       <div className="gx-center">

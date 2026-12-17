@@ -1532,3 +1532,31 @@ body {
 }
 .ex-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .ex-scroll table{min-width:520px}
+
+/* ===== Lab 3D ===== */
+.lab{display:flex;flex-direction:column;gap:12px}
+.lab-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.lab-head h2{margin:0}
+.lab-low{font-size:13px;color:#9fb0cc;display:flex;gap:6px;align-items:center}
+.lab-tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.lab-tabs button{flex:0 0 auto;padding:8px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#cfe0ff;cursor:pointer;font-size:13px}
+.lab-tabs button.on{background:rgba(90,169,255,.18);border-color:rgba(90,169,255,.6);color:#fff}
+.lab-stage{position:relative;border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,.08);background:#070b14;min-height:320px}
+.lab-canvas{width:100%;height:100%}
+.lab-tip{position:absolute;pointer-events:none;background:rgba(10,16,30,.94);border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.5;max-width:180px;z-index:3}
+.lab-legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:#9fb0cc}
+.lab-legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+.lab-note{font-size:12.5px;line-height:1.55;color:#9fb0cc;margin:0}
+.lab-fallback{padding:22px;border:1px dashed rgba(255,255,255,.2);border-radius:14px;color:#cfe0ff;font-size:14px}
+.lab-controls{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;font-size:12px;color:#9fb0cc}
+.lab-controls label{display:flex;flex-direction:column;gap:4px}
+.lab-controls label.grow{flex:1;min-width:160px}
+.lab-controls select{background:#0d1526;color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:6px 8px}
+.lab-btn{padding:8px 14px;border-radius:10px;border:1px solid rgba(90,169,255,.5);background:rgba(90,169,255,.14);color:#fff;cursor:pointer}
+.lab-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.lab-kpis div{padding:10px 12px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(255,255,255,.03);display:flex;flex-direction:column;gap:3px}
+.lab-kpis span{font-size:11.5px;color:#9fb0cc}
+.lab-kpis strong{font-size:17px}
+.lab-kpis .pos{color:#2fbf94}.lab-kpis .neg{color:#ff6b81}
+@media(max-width:760px){.lab-stage{height:420px!important}}
+.lab-mood{align-self:center;font-size:12.5px;color:#9fb0cc}

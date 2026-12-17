@@ -337,7 +337,7 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
       <section className="news-modal cal-modal" role="dialog" aria-label="Calendrier économique">
         <header className="news-head">
           <div>
-            <h2>Calendrier et Warren</h2>
+            <h2>Calendrier économique</h2>
             <span className="muted">Heures de Paris · mise à jour automatique</span>
           </div>
           <button type="button" className="btn btn-sm" onClick={onClose}>
@@ -350,7 +350,6 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
             [
               ['calendrier', 'Calendrier économique'],
               ['resultats', 'Résultats d’entreprises'],
-              ['ia', 'Warren (IA)'],
             ] as [Tab, string][]
           ).map(([id, label]) => (
             <button type="button" key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setTab(id); setError(''); }}>
@@ -474,7 +473,8 @@ function CalendarModalInner({ onClose, initialTab = 'calendrier' }: { onClose: (
             </>
           )}
 
-          {tab === 'ia' && (
+          {/* Ancien onglet Warren : tout est maintenant dans l'onglet Warren du site, celui-ci n'est plus accessible. */}
+          {(tab as string) === 'ia' && (
             <>
               {!bot && !error && <div className="empty">Chargement du robot…</div>}
               {bot && (

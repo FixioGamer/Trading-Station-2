@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -104,13 +104,14 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './refcharts';
+import RefChart from './RefChart';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
-import { Logo } from './logo';
+import { Logo } from './Logo';
+const Lab3D = lazy(() => import('./Lab3D'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'etat';
+type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'etat';
 type AppSettings = Settings & { showInRanking?: boolean };
 
 type LbEntry = {
@@ -1175,12 +1176,17 @@ function App() {
     const controller = new AbortController();
     let retry: number | undefined;
 
-    apiRequest<AccountState>('GET', '/api/state?equity=1', session, undefined, controller.signal)
+    // Démarrage rapide : on affiche d'abord le compte sans la courbe (la partie lente),
+    // puis la courbe arrive en arrière-plan.
+    apiRequest<AccountState>('GET', '/api/state', session, undefined, controller.signal)
       .then((state) => {
         if (controller.signal.aborted) return;
         applyState(state, true);
         setAccountReady(true);
         setBootError('');
+        apiRequest<AccountState>('GET', '/api/state?equity=1', session, undefined, controller.signal)
+          .then((full) => { if (!controller.signal.aborted && Array.isArray(full.equity)) setEquity(full.equity); })
+          .catch(() => {});
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -2458,6 +2464,7 @@ function App() {
     { id: 'analyse', label: 'Analyse' },
     { id: 'alertes', label: 'Alertes' },
     { id: 'warren', label: 'Warren' },
+    { id: 'lab3d', label: 'Lab 3D' },
     ...(isAdmin ? [{ id: 'etat' as AppTab, label: 'État' }] : []),
   ];
 
@@ -4061,6 +4068,12 @@ function App() {
         {activeTab === 'alertes' && <AlertsPage quotes={quoteCache} alertsApi={alertsApi} onOpen={openChartOf} />}
 
         {activeTab === 'warren' && <WarrenThinkPage onOpen={openChartOf} />}
+
+        {activeTab === 'lab3d' && (
+          <Suspense fallback={<div className="lab-fallback">Chargement du Lab 3D…</div>}>
+            <Lab3D quotes={quoteCache} equity={equity} onOpen={openChartOf} />
+          </Suspense>
+        )}
 
         {activeTab === 'etat' && isAdmin && <StatusPage />}
       </main>
