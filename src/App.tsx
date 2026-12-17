@@ -104,9 +104,9 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './RefChart';
+import RefChart from './refcharts';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
-import { Logo } from './Logo';
+import { Logo } from './logo';
 const Lab3D = lazy(() => import('./Lab3D'));
 import './App.css';
 
