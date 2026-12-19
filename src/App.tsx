@@ -104,9 +104,9 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './RefChart';
+import RefChart from './refcharts';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
-import { Logo } from './Logo';
+import { Logo } from './logo';
 import WarrenChat from './WarrenChat';
 import Diagnostic, { installDiagnostics } from './Diagnostic';
 
@@ -115,7 +115,7 @@ const Lab3D = lazy(() => import('./Lab3D'));
 const Academy = lazy(() => import('./Academy'));
 const StrategyLab = lazy(() => import('./StrategyLab'));
 const Briefing = lazy(() => import('./Briefing'));
-const ClassMode = lazy(() => import('./ClassMode'));
+const ClassMode = lazy(() => import('./Classmode'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
