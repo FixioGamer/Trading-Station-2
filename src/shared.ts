@@ -878,7 +878,7 @@ export const THEME = {
   down: '#f6465d',
   upSoft: 'rgba(46,189,133,0.32)',
   downSoft: 'rgba(246,70,93,0.32)',
-  accent: '#8b9dff',
+  accent: '#6ee7b7',
 };
 
 export function emptyPortfolio(): Portfolio {

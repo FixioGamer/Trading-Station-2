@@ -504,7 +504,7 @@ p {
 .select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(139,157,255,0.16);
+  box-shadow: 0 0 0 3px rgba(110,231,183,0.16);
 }
 
 .input-compact {
@@ -1345,7 +1345,7 @@ th.num .th-sort {
 }
 
 .btn-submit.confirm {
-  box-shadow: 0 0 0 3px rgba(139,157,255,0.45);
+  box-shadow: 0 0 0 3px rgba(110,231,183,0.45);
 }
 
 .disclaimer {

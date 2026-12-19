@@ -1393,7 +1393,7 @@ body {
 .news-more{display:flex;justify-content:center;padding:14px}
 
 /* Centre de contrôle Warren */
-.admin-center{border:1px solid var(--accent);border-radius:12px;padding:14px;margin:14px 0;background:rgba(139,157,255,.04)}
+.admin-center{border:1px solid var(--accent);border-radius:12px;padding:14px;margin:14px 0;background:rgba(110,231,183,.04)}
 .admin-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
 .admin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:14px}
 .admin-grid>div{display:flex;flex-direction:column;gap:2px;background:rgba(255,255,255,.03);padding:8px 10px;border-radius:8px}
@@ -1484,7 +1484,7 @@ body {
 .ex-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .ex-now{margin:12px 0 0}
 .ex-timeline{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
-.ex-timeline li{border-left:2px solid rgba(139,157,255,.5);padding:2px 0 2px 12px}
+.ex-timeline li{border-left:2px solid rgba(110,231,183,.5);padding:2px 0 2px 12px}
 .ex-tl-head{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
 .ex-timeline p{margin:3px 0 0;font-size:13px}
 .ex-inline{display:inline;flex-direction:row;margin:0}
@@ -1508,7 +1508,7 @@ body {
 .ex-badges-title{margin-top:22px}
 .ex-badges{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;margin-top:8px}
 .ex-badge{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);opacity:.55}
-.ex-badge.got{opacity:1;border-color:rgba(139,157,255,.6);background:rgba(139,157,255,.08)}
+.ex-badge.got{opacity:1;border-color:rgba(110,231,183,.6);background:rgba(110,231,183,.08)}
 .ex-status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
 .ex-light{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;background:#8a8f98}
 .ex-light.ok{background:#2ebd85;box-shadow:0 0 8px #2ebd85aa}
