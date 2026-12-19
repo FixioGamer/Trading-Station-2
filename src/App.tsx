@@ -2506,7 +2506,6 @@ function App() {
     { label: 'Apprendre', items: [{ id: 'academie', label: 'Académie' }, { id: 'lab3d', label: 'Lab 3D' }] },
     { label: 'État', items: [{ id: 'etat', label: 'État' }] },
   ];
-  const [navOpen, setNavOpen] = useState<string | null>(null);
 
   const overlayOptions = [
     { label: 'MM 20', active: showMM20, toggle: () => setShowMM20((v) => !v), color: '#c8860a' },
