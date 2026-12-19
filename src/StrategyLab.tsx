@@ -73,7 +73,7 @@ function EquityChart({ times, equity, hold, splitIdx }: { times: number[]; equit
       return s;
     };
     mk(hold, '#9aa0ad');
-    const strat = mk(equity, '#6ee7b7');
+    const strat = mk(equity, '#4c8dff');
     // ligne verticale simulée : séparation apprentissage / test
     if (times[splitIdx]) {
       const mid = chart.addSeries(LineSeries, { color: 'rgba(255,255,255,.35)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
@@ -321,7 +321,7 @@ export default function StrategyLab() {
 
           <EquityChart times={times} equity={result.equity} hold={result.hold} splitIdx={result.splitIdx} />
           <div className="ac-legend">
-            <span><i style={{ background: '#6ee7b7' }} />Ta stratégie ({money(result.equity[result.equity.length - 1])})</span>
+            <span><i style={{ background: '#4c8dff' }} />Ta stratégie ({money(result.equity[result.equity.length - 1])})</span>
             <span><i style={{ background: '#9aa0ad' }} />Acheter et garder ({money(result.hold[result.hold.length - 1])})</span>
             <span>Ligne pointillée : début de la période de test</span>
           </div>

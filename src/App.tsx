@@ -108,6 +108,7 @@ import RefChart from './refcharts';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
 import { Logo } from './logo';
 import WarrenChat from './WarrenChat';
+import { useLists, ListBar, AddToList } from './Lists';
 import Diagnostic, { installDiagnostics } from './Diagnostic';
 
 installDiagnostics();
@@ -601,6 +602,12 @@ const NAV_ICONS: Record<string, string> = {
   etat: 'M4 13h4l2-6 4 12 2-6h4',
 };
 
+function sectorTagStyle(sector: string): React.CSSProperties {
+  let h = 0;
+  for (let i = 0; i < sector.length; i++) h = (h * 31 + sector.charCodeAt(i)) % 360;
+  return { color: `hsl(${h} 80% 72%)`, background: `hsl(${h} 55% 30% / 0.28)` };
+}
+
 function App() {
   /* ---------- colonne d'ordres : suit la page, sans défilement séparé ---------- */
 
@@ -655,6 +662,9 @@ function App() {
   const [search, setSearch] = useState('');
   const [sector, setSector] = useState('Tous');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const listsApi = useLists();
+  const [activeListId, setActiveListId] = useState<string | null>(null);
+  const activeList = listsApi.lists.find((l) => l.id === activeListId) ?? null;
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({
     key: 'symbol',
     dir: 'asc',
@@ -858,6 +868,7 @@ function App() {
     const list = ASSETS.filter((asset) => {
       if (sector !== 'Tous' && asset.sector !== sector) return false;
       if (favoritesOnly && !favorites.includes(asset.symbol)) return false;
+      if (activeList && !activeList.symbols.includes(asset.symbol)) return false;
 
       return (
         !query ||
@@ -899,7 +910,7 @@ function App() {
 
       return ((va as number) - (vb as number)) * direction;
     });
-  }, [search, sector, favoritesOnly, favorites, sort, quoteCache]);
+  }, [search, sector, favoritesOnly, favorites, activeList, sort, quoteCache]);
 
   const loadedQuotesCount = ASSETS.filter((asset) => quoteCache[asset.symbol]).length;
 
@@ -2942,7 +2953,7 @@ function App() {
             if (!items.length) return null;
             const single = items.length === 1;
             return (
-              <div className="nav-sec" key={g.label}>
+              <div className="nav-sec" key={g.label} data-sec={g.label}>
                 {!single && <div className="nav-title">{g.label}</div>}
                 {items.map((i) => (
                   <button
@@ -3079,6 +3090,7 @@ function App() {
             {refQuote && <RefChart quote={liveIndices.bySymbol[refQuote.symbol] ?? refQuote} onClose={() => setRefQuote(null)} />}
 
             <div className="panel pad">
+              <ListBar api={listsApi} activeId={activeListId} onSelect={setActiveListId} />
               <div className="toolbar">
                 <input
                   className="input grow"
@@ -3159,12 +3171,13 @@ function App() {
                               >
                                 {isFavorite ? '★' : '☆'}
                               </button>
+                              <AddToList symbol={asset.symbol} api={listsApi} />
                               <strong>{asset.symbol}</strong>
                             </div>
                           </td>
                           <td>{asset.name}</td>
                           <td>
-                            <span className="tag">{asset.sector}</span>
+                            <span className="tag" style={sectorTagStyle(asset.sector)}>{asset.sector}</span>
                           </td>
                           <td className="num">
                             <LivePrice value={quote?.last} />

@@ -870,15 +870,15 @@ export const EPS = 1e-9;
 export const EMPTY_BARS: Candle[] = [];
 
 export const THEME = {
-  background: '#0b0b0c',
-  text: '#8a8c94',
-  grid: 'rgba(255,255,255,0.045)',
-  border: '#232327',
-  up: '#2ebd85',
-  down: '#f6465d',
-  upSoft: 'rgba(46,189,133,0.32)',
-  downSoft: 'rgba(246,70,93,0.32)',
-  accent: '#6ee7b7',
+  background: '#151b2b',
+  text: '#8593b3',
+  grid: 'rgba(130,150,200,0.08)',
+  border: '#263049',
+  up: '#1fbf8f',
+  down: '#f0485b',
+  upSoft: 'rgba(31,191,143,0.32)',
+  downSoft: 'rgba(240,72,91,0.32)',
+  accent: '#4c8dff',
 };
 
 export function emptyPortfolio(): Portfolio {

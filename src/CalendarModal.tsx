@@ -1032,14 +1032,14 @@ export function WarrenCurve({ points }: { points: CurvePoint[] }) {
           ))}
           <line x1={PAD.l} x2={W - PAD.r} y1={y(first.e)} y2={y(first.e)} stroke="currentColor" strokeOpacity="0.3" strokeDasharray="2 4" />
           <path d={area} fill="url(#wcFill)" />
-          {benchLine && <path d={benchLine} fill="none" stroke="#6ee7b7" strokeWidth="1.6" strokeDasharray="5 4" strokeOpacity="0.9" />}
+          {benchLine && <path d={benchLine} fill="none" stroke="#4c8dff" strokeWidth="1.6" strokeDasharray="5 4" strokeOpacity="0.9" />}
           <path d={line} fill="none" stroke={color} strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" />
           <circle cx={x(t1)} cy={y(lastE)} r="4" fill={color} />
           {hp && (
             <g pointerEvents="none">
               <line x1={x(hp.t)} x2={x(hp.t)} y1={PAD.t} y2={PAD.t + ih} stroke="currentColor" strokeOpacity="0.35" />
               <circle cx={x(hp.t)} cy={y(hp.e)} r="5" fill={color} stroke="#0b0b0c" strokeWidth="2" />
-              {hb != null && <circle cx={x(hp.t)} cy={y(hb)} r="3.5" fill="#6ee7b7" />}
+              {hb != null && <circle cx={x(hp.t)} cy={y(hb)} r="3.5" fill="#4c8dff" />}
             </g>
           )}
         </svg>
@@ -1047,13 +1047,13 @@ export function WarrenCurve({ points }: { points: CurvePoint[] }) {
           <div className="wc-tip" style={{ left: `${Math.min(78, Math.max(2, (x(hp.t) / W) * 100 - 8))}%` }}>
             <div className="muted">{fmtDate(hp.t, true)}</div>
             <div><span className="wc-dot" style={{ background: color }} /> Warren <strong>{eur.format(hp.e)}</strong> ({pct(first.e > 0 ? (hp.e / first.e - 1) * 100 : 0)})</div>
-            {hb != null && <div><span className="wc-dot" style={{ background: '#6ee7b7' }} /> S&amp;P 500 <strong>{eur.format(hb)}</strong></div>}
+            {hb != null && <div><span className="wc-dot" style={{ background: '#4c8dff' }} /> S&amp;P 500 <strong>{eur.format(hb)}</strong></div>}
           </div>
         )}
       </div>
 
       <div className="muted cal-source">
-        <span className="wc-dot" style={{ background: color }} /> Warren &nbsp; <span className="wc-dot" style={{ background: '#6ee7b7' }} /> S&amp;P 500 (même capital de départ) · plus bas {eur.format(Math.min(...shown.map((p) => p.e)))} · plus haut {eur.format(Math.max(...shown.map((p) => p.e)))}
+        <span className="wc-dot" style={{ background: color }} /> Warren &nbsp; <span className="wc-dot" style={{ background: '#4c8dff' }} /> S&amp;P 500 (même capital de départ) · plus bas {eur.format(Math.min(...shown.map((p) => p.e)))} · plus haut {eur.format(Math.max(...shown.map((p) => p.e)))}
       </div>
     </div>
   );
