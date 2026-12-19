@@ -140,7 +140,7 @@ export const MODULES: Module[] = [
           title: 'Exercice : repère les zones sur le S&P 500 en 2022',
           from: '2021-12-01',
           to: '2022-12-31',
-          series: [{ label: 'SPY (S&P 500)', color: '#7dd3fc', symbol: 'SPY' }],
+          series: [{ label: 'SPY (S&P 500)', color: '#1d7fd1', symbol: 'SPY' }],
           read: [
             'Observe la chute de janvier à juin 2022, le rebond de l’été, puis le nouveau creux d’octobre : le creux de juin a fait office de support, et l’été de 2022 a buté sur une résistance avant de rechuter.',
             'Exercice : trace sur papier les deux niveaux où le prix a rebondi le plus souvent, puis vérifie sur le graphique principal de Meridian (SPY, journalier).',
@@ -455,9 +455,9 @@ export const MODULES: Module[] = [
           to: '2009-12-31',
           approx: true,
           series: [
-            { label: 'S&P 500', color: '#7dd3fc', points: [['2007-10-09', 1565], ['2008-03-17', 1276], ['2008-09-12', 1251], ['2008-09-15', 1192], ['2008-10-10', 899], ['2008-11-20', 752], ['2008-12-31', 903], ['2009-03-09', 677], ['2009-06-30', 919], ['2009-12-31', 1115]] },
-            { label: 'Pétrole WTI', color: '#f0c35a', points: [['2007-10-09', 82], ['2008-03-17', 107], ['2008-07-11', 145], ['2008-09-15', 95], ['2008-10-10', 77], ['2008-12-19', 34], ['2009-03-09', 47], ['2009-12-31', 79]] },
-            { label: 'EUR/USD', color: '#c084fc', points: [['2007-10-09', 1.42], ['2008-03-17', 1.56], ['2008-07-15', 1.6], ['2008-09-15', 1.42], ['2008-10-27', 1.25], ['2008-12-31', 1.4], ['2009-03-09', 1.26], ['2009-12-31', 1.43]] },
+            { label: 'S&P 500', color: '#1d7fd1', points: [['2007-10-09', 1565], ['2008-03-17', 1276], ['2008-09-12', 1251], ['2008-09-15', 1192], ['2008-10-10', 899], ['2008-11-20', 752], ['2008-12-31', 903], ['2009-03-09', 677], ['2009-06-30', 919], ['2009-12-31', 1115]] },
+            { label: 'Pétrole WTI', color: '#c8860a', points: [['2007-10-09', 82], ['2008-03-17', 107], ['2008-07-11', 145], ['2008-09-15', 95], ['2008-10-10', 77], ['2008-12-19', 34], ['2009-03-09', 47], ['2009-12-31', 79]] },
+            { label: 'EUR/USD', color: '#7c5cd6', points: [['2007-10-09', 1.42], ['2008-03-17', 1.56], ['2008-07-15', 1.6], ['2008-09-15', 1.42], ['2008-10-27', 1.25], ['2008-12-31', 1.4], ['2009-03-09', 1.26], ['2009-12-31', 1.43]] },
           ],
           read: [
             'Les valeurs sont des repères approximatifs arrondis, pas des cotations exactes : la source de données gratuite de Meridian ne remonte pas avant 2016.',
@@ -478,11 +478,11 @@ export const MODULES: Module[] = [
           from: '2020-01-02',
           to: '2020-12-31',
           series: [
-            { label: 'SPY (actions US)', color: '#7dd3fc', symbol: 'SPY' },
-            { label: 'TLT (obligations longues)', color: '#2fe0a5', symbol: 'TLT' },
-            { label: 'GLD (or)', color: '#f0c35a', symbol: 'GLD' },
-            { label: 'USO (pétrole)', color: '#ff6b9a', symbol: 'USO' },
-            { label: 'UUP (dollar)', color: '#c084fc', symbol: 'UUP' },
+            { label: 'SPY (actions US)', color: '#1d7fd1', symbol: 'SPY' },
+            { label: 'TLT (obligations longues)', color: '#137a54', symbol: 'TLT' },
+            { label: 'GLD (or)', color: '#c8860a', symbol: 'GLD' },
+            { label: 'USO (pétrole)', color: '#d6457f', symbol: 'USO' },
+            { label: 'UUP (dollar)', color: '#7c5cd6', symbol: 'UUP' },
           ],
           read: [
             'Observe mars : les actions chutent, le pétrole plonge davantage, le dollar monte (refuge). Les obligations longues et l’or hésitent brièvement avant de repartir une fois la Fed intervenue.',
@@ -503,11 +503,11 @@ export const MODULES: Module[] = [
           from: '2022-01-03',
           to: '2022-12-30',
           series: [
-            { label: 'SPY (actions US)', color: '#7dd3fc', symbol: 'SPY' },
-            { label: 'QQQ (Nasdaq 100)', color: '#2fe0a5', symbol: 'QQQ' },
-            { label: 'TLT (obligations longues)', color: '#f0c35a', symbol: 'TLT' },
-            { label: 'UUP (dollar)', color: '#c084fc', symbol: 'UUP' },
-            { label: 'XLE (énergie)', color: '#ff6b9a', symbol: 'XLE' },
+            { label: 'SPY (actions US)', color: '#1d7fd1', symbol: 'SPY' },
+            { label: 'QQQ (Nasdaq 100)', color: '#137a54', symbol: 'QQQ' },
+            { label: 'TLT (obligations longues)', color: '#c8860a', symbol: 'TLT' },
+            { label: 'UUP (dollar)', color: '#7c5cd6', symbol: 'UUP' },
+            { label: 'XLE (énergie)', color: '#d6457f', symbol: 'XLE' },
           ],
           read: [
             'Compare la chute de TLT à celle des actions : en 2022, les obligations n’ont pas protégé le portefeuille.',

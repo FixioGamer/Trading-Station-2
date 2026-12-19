@@ -584,6 +584,23 @@ function SymbolLink({ symbol, name, onOpen }: { symbol: string; name?: string; o
   );
 }
 
+const NAV_ICONS: Record<string, string> = {
+  marches: 'M3 17l5-6 4 3 8-9M3 21h18',
+  briefing: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5',
+  graphique: 'M4 20V10M10 20V4M16 20v-8M22 20H2',
+  portefeuille: 'M3 7h18v13H3zM8 7V4h8v3',
+  ordres: 'M5 4h14M5 10h14M5 16h9M17 16l2 2 3-4',
+  analyse: 'M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5',
+  alertes: 'M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4',
+  warren: 'M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z',
+  strategies: 'M4 6h6v6H4zM14 12h6v6h-6zM10 9h4v6',
+  classement: 'M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0zM7 6H4v2a3 3 0 003 3M17 6h3v2a3 3 0 01-3 3',
+  classe: 'M3 9l9-5 9 5-9 5zM7 12v5c0 1 2.5 3 5 3s5-2 5-3v-5',
+  academie: 'M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2zM4 19V5M9 8h6',
+  lab3d: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5',
+  etat: 'M4 13h4l2-6 4 12 2-6h4',
+};
+
 function App() {
   /* ---------- colonne d'ordres : suit la page, sans défilement séparé ---------- */
 
@@ -1535,14 +1552,14 @@ function App() {
     candleSeriesRef.current = candles;
     volumeSeriesRef.current = volume;
 
-    sma20Ref.current = line('#f0c35a', 'MM20');
-    sma50Ref.current = line('#5eb0f0', 'MM50');
-    sma100Ref.current = line('#b79af7', 'MM100');
-    sma200Ref.current = line('#f27fab', 'MM200');
-    ema20Ref.current = line('#47d7be', 'EMA20');
-    bollUpperRef.current = line('#8e95f0', '', 1);
-    bollMiddleRef.current = line('#7c8db3', '', 1);
-    bollLowerRef.current = line('#8e95f0', '', 1);
+    sma20Ref.current = line('#c8860a', 'MM20');
+    sma50Ref.current = line('#1d7fd1', 'MM50');
+    sma100Ref.current = line('#7c5cd6', 'MM100');
+    sma200Ref.current = line('#d6457f', 'MM200');
+    ema20Ref.current = line('#0f9b84', 'EMA20');
+    bollUpperRef.current = line('#5a63d6', '', 1);
+    bollMiddleRef.current = line('#7a869f', '', 1);
+    bollLowerRef.current = line('#5a63d6', '', 1);
 
     fitKeyRef.current = '';
 
@@ -1616,7 +1633,7 @@ function App() {
     );
 
     const series = chart.addSeries(LineSeries, {
-      color: '#b59cff',
+      color: '#7c5cd6',
       lineWidth: 2,
       title: 'RSI',
       priceLineVisible: false,
@@ -1680,7 +1697,7 @@ function App() {
     });
 
     const macdLine = chart.addSeries(LineSeries, {
-      color: '#5eb0f0',
+      color: '#1d7fd1',
       lineWidth: 2,
       title: 'MACD',
       priceLineVisible: false,
@@ -1688,7 +1705,7 @@ function App() {
     });
 
     const signalLine = chart.addSeries(LineSeries, {
-      color: '#f0c35a',
+      color: '#c8860a',
       lineWidth: 2,
       title: 'Signal',
       priceLineVisible: false,
@@ -2019,8 +2036,8 @@ function App() {
 
     const series = chart.addSeries(AreaSeries, {
       lineColor: THEME.accent,
-      topColor: 'rgba(122,162,255,0.25)',
-      bottomColor: 'rgba(122,162,255,0)',
+      topColor: 'rgba(47,75,143,0.16)',
+      bottomColor: 'rgba(47,75,143,0)',
       lineWidth: 2,
       priceLineVisible: false,
     });
@@ -2492,15 +2509,15 @@ function App() {
   const [navOpen, setNavOpen] = useState<string | null>(null);
 
   const overlayOptions = [
-    { label: 'MM 20', active: showMM20, toggle: () => setShowMM20((v) => !v), color: '#f0c35a' },
-    { label: 'MM 50', active: showMM50, toggle: () => setShowMM50((v) => !v), color: '#5eb0f0' },
-    { label: 'MM 100', active: showMM100, toggle: () => setShowMM100((v) => !v), color: '#b79af7' },
-    { label: 'MM 200', active: showMM200, toggle: () => setShowMM200((v) => !v), color: '#f27fab' },
-    { label: 'EMA 20', active: showEMA20, toggle: () => setShowEMA20((v) => !v), color: '#47d7be' },
-    { label: 'Bollinger', active: showBollinger, toggle: () => setShowBollinger((v) => !v), color: '#8e95f0' },
-    { label: 'Volume', active: showVolume, toggle: () => setShowVolume((v) => !v), color: '#7c8db3' },
-    { label: 'S/R auto', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), color: '#2ebd85' },
-    { label: 'S/R multi-échelles', active: showAutoSR && srMulti, toggle: () => { setShowAutoSR(true); setSrMulti((v) => !v); }, color: '#a78bfa' },
+    { label: 'MM 20', active: showMM20, toggle: () => setShowMM20((v) => !v), color: '#c8860a' },
+    { label: 'MM 50', active: showMM50, toggle: () => setShowMM50((v) => !v), color: '#1d7fd1' },
+    { label: 'MM 100', active: showMM100, toggle: () => setShowMM100((v) => !v), color: '#7c5cd6' },
+    { label: 'MM 200', active: showMM200, toggle: () => setShowMM200((v) => !v), color: '#d6457f' },
+    { label: 'EMA 20', active: showEMA20, toggle: () => setShowEMA20((v) => !v), color: '#0f9b84' },
+    { label: 'Bollinger', active: showBollinger, toggle: () => setShowBollinger((v) => !v), color: '#5a63d6' },
+    { label: 'Volume', active: showVolume, toggle: () => setShowVolume((v) => !v), color: '#7a869f' },
+    { label: 'S/R auto', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), color: '#137a54' },
+    { label: 'S/R multi-échelles', active: showAutoSR && srMulti, toggle: () => { setShowAutoSR(true); setSrMulti((v) => !v); }, color: '#7c5cd6' },
   ];
 
   const sortHeader = (key: SortKey, label: string, numeric = false) => (
@@ -2920,41 +2937,27 @@ function App() {
           </div>
         </div>
 
-        <nav className="tabs" aria-label="Navigation principale" onMouseLeave={() => setNavOpen(null)}>
+        <nav className="tabs" aria-label="Navigation principale">
           {navGroups.map((g) => {
             const items = g.items.filter((i) => navItems.some((n) => n.id === i.id));
             if (!items.length) return null;
             const single = items.length === 1;
-            const groupActive = items.some((i) => i.id === activeTab);
-            const badge = items.some((i) => i.id === 'ordres') && pendingOrders.length > 0 ? pendingOrders.length : 0;
             return (
-              <div className="tab-group" key={g.label}>
-                <button
-                  type="button"
-                  className={`tab ${groupActive ? 'active' : ''}`}
-                  aria-haspopup={single ? undefined : 'menu'}
-                  aria-expanded={single ? undefined : navOpen === g.label}
-                  onClick={() => { if (single) { setActiveTab(items[0].id); setNavOpen(null); } else setNavOpen(navOpen === g.label ? null : g.label); }}
-                >
-                  {single ? items[0].label : `${g.label} ▾`}
-                  {badge > 0 && <span className="tab-count">{badge}</span>}
-                </button>
-                {!single && navOpen === g.label && (
-                  <div className="tab-menu" role="menu">
-                    {items.map((i) => (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        key={i.id}
-                        className={activeTab === i.id ? 'active' : ''}
-                        onClick={() => { setActiveTab(i.id); setNavOpen(null); }}
-                      >
-                        {i.label}
-                        {i.id === 'ordres' && pendingOrders.length > 0 && <span className="tab-count">{pendingOrders.length}</span>}
-                      </button>
-                    ))}
-                  </div>
-                )}
+              <div className="nav-sec" key={g.label}>
+                {!single && <div className="nav-title">{g.label}</div>}
+                {items.map((i) => (
+                  <button
+                    type="button"
+                    key={i.id}
+                    className={`nav-item ${activeTab === i.id ? 'active' : ''}`}
+                    aria-current={activeTab === i.id ? 'page' : undefined}
+                    onClick={() => setActiveTab(i.id)}
+                  >
+                    <svg className="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d={NAV_ICONS[i.id] ?? NAV_ICONS.marches} /></svg>
+                    <span>{i.label}</span>
+                    {i.id === 'ordres' && pendingOrders.length > 0 && <span className="tab-count">{pendingOrders.length}</span>}
+                  </button>
+                ))}
               </div>
             );
           })}

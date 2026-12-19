@@ -62,9 +62,9 @@ function EquityChart({ times, equity, hold, splitIdx }: { times: number[]; equit
     const el = box.current!;
     const chart = createChart(el, {
       width: el.clientWidth, height: 300,
-      layout: { background: { color: 'transparent' }, textColor: '#9fb0cc' },
-      grid: { vertLines: { color: 'rgba(255,255,255,.04)' }, horzLines: { color: 'rgba(255,255,255,.05)' } },
-      rightPriceScale: { borderColor: 'rgba(255,255,255,.1)' }, timeScale: { borderColor: 'rgba(255,255,255,.1)' },
+      layout: { background: { color: 'transparent' }, textColor: '#80838b' },
+      grid: { vertLines: { color: 'rgba(20,20,24,.06)' }, horzLines: { color: 'rgba(20,20,24,.06)' } },
+      rightPriceScale: { borderColor: 'rgba(20,20,24,.12)' }, timeScale: { borderColor: 'rgba(20,20,24,.12)' },
     });
     const mk = (arr: number[], color: string) => {
       const s = chart.addSeries(LineSeries, { color, lineWidth: 2, priceLineVisible: false });
@@ -72,11 +72,11 @@ function EquityChart({ times, equity, hold, splitIdx }: { times: number[]; equit
       s.setData(times.map((t, i) => ({ time: t, value: arr[i] })).filter((p) => Number.isFinite(p.value) && !seen.has(p.time) && (seen.add(p.time), true)));
       return s;
     };
-    mk(hold, '#7dd3fc');
-    const strat = mk(equity, '#ffd36e');
+    mk(hold, '#8a8f99');
+    const strat = mk(equity, '#2f4b8f');
     // ligne verticale simulée : séparation apprentissage / test
     if (times[splitIdx]) {
-      const mid = chart.addSeries(LineSeries, { color: 'rgba(255,255,255,.35)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
+      const mid = chart.addSeries(LineSeries, { color: 'rgba(20,20,24,.3)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
       const lo = Math.min(...equity.filter(Number.isFinite), ...hold.filter(Number.isFinite)), hi = Math.max(...equity.filter(Number.isFinite), ...hold.filter(Number.isFinite));
       mid.setData([{ time: times[splitIdx], value: lo }, { time: times[splitIdx] + 1, value: hi }]);
     }
@@ -321,8 +321,8 @@ export default function StrategyLab() {
 
           <EquityChart times={times} equity={result.equity} hold={result.hold} splitIdx={result.splitIdx} />
           <div className="ac-legend">
-            <span><i style={{ background: '#ffd36e' }} />Ta stratégie ({money(result.equity[result.equity.length - 1])})</span>
-            <span><i style={{ background: '#7dd3fc' }} />Acheter et garder ({money(result.hold[result.hold.length - 1])})</span>
+            <span><i style={{ background: '#2f4b8f' }} />Ta stratégie ({money(result.equity[result.equity.length - 1])})</span>
+            <span><i style={{ background: '#8a8f99' }} />Acheter et garder ({money(result.hold[result.hold.length - 1])})</span>
             <span>Ligne pointillée : début de la période de test</span>
           </div>
 

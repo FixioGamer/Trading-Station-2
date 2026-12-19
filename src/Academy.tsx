@@ -46,10 +46,10 @@ function CaseChart({ study }: { study: CaseStudy }) {
     const el = box.current!;
     const chart = createChart(el, {
       width: el.clientWidth, height: 320,
-      layout: { background: { color: 'transparent' }, textColor: '#9fb0cc' },
-      grid: { vertLines: { color: 'rgba(255,255,255,.04)' }, horzLines: { color: 'rgba(255,255,255,.05)' } },
-      rightPriceScale: { borderColor: 'rgba(255,255,255,.1)' },
-      timeScale: { borderColor: 'rgba(255,255,255,.1)' },
+      layout: { background: { color: 'transparent' }, textColor: '#80838b' },
+      grid: { vertLines: { color: 'rgba(20,20,24,.06)' }, horzLines: { color: 'rgba(20,20,24,.06)' } },
+      rightPriceScale: { borderColor: 'rgba(20,20,24,.12)' },
+      timeScale: { borderColor: 'rgba(20,20,24,.12)' },
     });
     const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth }));
     ro.observe(el);
