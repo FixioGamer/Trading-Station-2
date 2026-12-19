@@ -264,7 +264,7 @@ export function AlertsPage({ quotes, alertsApi, onOpen }: {
    --------------------------------------------------------- */
 
 function heat(v: number | null): { background: string; color: string } {
-  if (v == null) return { background: 'rgba(20,20,24,.05)', color: 'inherit' };
+  if (v == null) return { background: 'rgba(255,255,255,.05)', color: 'inherit' };
   const a = Math.min(1, Math.abs(v) / 3);
   const base = v >= 0 ? '46,189,133' : '246,70,93';
   return { background: `rgba(${base},${(0.16 + a * 0.6).toFixed(2)})`, color: a > 0.45 ? '#fff' : 'inherit' };

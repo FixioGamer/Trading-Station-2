@@ -52,7 +52,6 @@ function Gauge({ score, label }: { score: number; label: string }) {
       {arc(0, 25, '#ff6b81')}{arc(25, 42, '#ff9a5c')}{arc(42, 58, '#9aa3b8')}{arc(58, 75, '#7ddc9a')}{arc(75, 100, '#2fbf94')}
       <line x1={cx} y1={cy} x2={x} y2={y} stroke="#fff" strokeWidth="3" strokeLinecap="round" />
       <circle cx={cx} cy={cy} r="6" fill="#fff" />
-      <text x={cx} y={cy + 24} textAnchor="middle" fontSize="26" fontWeight="700" fill="#fff">{score}</text>
     </svg>
   );
 }
@@ -73,7 +72,7 @@ export default function Briefing({ onOpen }: { onOpen?: (s: string) => void }) {
     const run = async () => {
       const syms = [...new Set([...ASSETS.map((a: any) => a.symbol), ...INDICES.map((x) => x[0]), ...REFUGES.map((x) => x[0]), ...SECTORS.map((x) => x[0])])].slice(0, 890);
       const [s, c, e, n, b] = await Promise.allSettled([
-        getJson(`/api/snapshots?symbols=${syms.join(',')}`, 40000), getJson('/api/calendar'), getJson('/api/earnings'), getJson('/api/news?scope=top&limit=8'), getJson('/api/bot', 30000),
+        getJson(`/api/snapshots?symbols=${syms.join(',')}`, 40000), getJson('/api/calendar'), getJson('/api/earnings'), getJson('/api/news?scope=top&limit=30'), getJson('/api/bot', 30000),
       ]);
       if (!live) return;
       if (s.status === 'fulfilled') { setSnap(s.value.snapshots ?? {}); setErr(''); } else setErr('Cours indisponibles pour le moment (le serveur se réveille peut-être). Réessaie dans une minute.');
@@ -122,6 +121,44 @@ export default function Briefing({ onOpen }: { onOpen?: (s: string) => void }) {
     return out;
   }, [H, sectors, events, earnList]);
 
+  // état de la séance américaine (heure de New York)
+  const session = useMemo(() => {
+    const ny = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    const mins = ny.getHours() * 60 + ny.getMinutes(); const wd = ny.getDay();
+    if (wd === 0 || wd === 6) return 'weekend';
+    return mins < 570 ? 'avant' : mins < 960 ? 'ouvert' : 'clos';
+  }, [snap]);
+  const THEMES: [RegExp, string][] = [
+    [/fed|powell|rate cut|rate hike|taux|inflation|cpi|ppi|treasury|yield|fomc/i, 'la politique monétaire, les taux et l’inflation'],
+    [/earnings|results|revenue|guidance|profit|bénéfice|résultats/i, 'les résultats d’entreprises'],
+    [/oil|crude|opec|pétrole|energy/i, 'le pétrole et l’énergie'],
+    [/tariff|trade war|douane|china|chine|sanction/i, 'le commerce international et les droits de douane'],
+    [/war|iran|israel|ukraine|russia|gaza|missile|attack|guerre/i, 'les tensions géopolitiques'],
+    [/\bai\b|nvidia|openai|chip|semiconductor|intelligence artificielle/i, 'l’intelligence artificielle et les semi-conducteurs'],
+    [/jobs|payroll|unemployment|employment|emploi|chômage/i, 'l’emploi'],
+    [/bank|credit|banque|crédit|default/i, 'le secteur bancaire et le crédit'],
+  ];
+  const recap = useMemo(() => {
+    if (!snap) return null;
+    const lines: string[] = [];
+    const idx = INDICES.map(([k, n]) => ({ n, v: ch[k] })).filter((x) => x.v != null) as any[];
+    if (idx.length) {
+      const best = [...idx].sort((a, b) => b.v - a.v)[0];
+      const avg = idx.reduce((a, x) => a + x.v, 0) / idx.length;
+      const tone = avg > 0.8 ? 'nettement positive' : avg > 0.15 ? 'positive' : avg < -0.8 ? 'nettement négative' : avg < -0.15 ? 'négative' : 'plutôt calme';
+      lines.push(`Séance ${tone} : ${idx.map((x) => `${x.n} ${pc(x.v)}`).join(', ')}. Le mieux orienté : **${best.n}**.`);
+    }
+    if (H) lines.push(`Sur ${stocks.length} actions suivies, **${H.up.toFixed(0)} %** progressent.`);
+    if (sectors.length >= 2) lines.push(`Les secteurs en tête : **${sectors[0].n}** (${pc(sectors[0].v)}) et **${sectors[1].n}** (${pc(sectors[1].v)}) ; en retrait : **${sectors[sectors.length - 1].n}** (${pc(sectors[sectors.length - 1].v)}).`);
+    if (movers.up[0] && movers.down[0]) lines.push(`Plus forte hausse parmi les valeurs liquides : **${movers.up[0].name}** (${pc(movers.up[0].ch)}) ; plus forte baisse : **${movers.down[0].name}** (${pc(movers.down[0].ch)}).`);
+    const titles: string[] = (news?.items ?? []).map((n: any) => String(n.title ?? ''));
+    const found = THEMES.map(([re, label]) => ({ label, n: titles.filter((t) => re.test(t)).length })).filter((x) => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 3);
+    if (found.length) lines.push(`Dans l’actualité, les sujets qui reviennent le plus : ${found.map((f) => `**${f.label}** (${f.n} titres)`).join(', ')}.`);
+    const pub = events.filter((e: any) => e.actual);
+    if (pub.length) lines.push(`Publiés aujourd’hui : ${pub.slice(0, 3).map((e: any) => `**${e.title}** ${e.actual}${e.forecast ? ` (prévu ${e.forecast})` : ''}`).join(' ; ')}.`);
+    return lines;
+  }, [snap, ch, H, sectors, movers, news, events, stocks]);
+
   const rich = (t: string) => t.split(/(\*\*[^*]+\*\*)/g).map((p, i) => (p.startsWith('**') ? <strong key={i}>{p.slice(2, -2)}</strong> : <span key={i}>{p}</span>));
   const Row = ({ s, n }: any) => (
     <button className={`bf-row ${cls(ch[s])}`} onClick={() => onOpen?.(s)}><span>{n}<small>{s}</small></span><b>{pc(ch[s])}</b></button>
@@ -138,12 +175,24 @@ export default function Briefing({ onOpen }: { onOpen?: (s: string) => void }) {
       {err && <p className="ac-warn">{err}</p>}
       {!snap && !err && <p className="muted">Préparation du briefing…</p>}
 
+      {recap && recap.length > 0 && (
+        <div className="bf-card bf-recap">
+          <h4>{session === 'clos' ? 'Bilan de la séance' : session === 'ouvert' ? 'La séance en cours' : session === 'avant' ? 'Avant l’ouverture (variations de la veille)' : 'Dernière séance'}</h4>
+          <ul className="bf-watch">{recap.map((w, i) => <li key={i}>{rich(w)}</li>)}</ul>
+          {(news?.items ?? []).length > 0 && (<>
+            <h4>Les titres qui ont marqué la journée</h4>
+            <ul className="bf-news">{(news.items as any[]).slice(0, 8).map((n, i) => <li key={i}>{n.title}<small> · {n.source}</small></li>)}</ul>
+          </>)}
+          <p className="muted bf-note">Résumé généré automatiquement à partir des cours et des titres de presse disponibles : il n’interprète pas les causes à ta place.</p>
+        </div>
+      )}
+
       {H && (
         <div className="bf-grid">
           <div className="bf-card bf-score">
-            <h4>Santé du marché</h4>
+            <div className="bf-score-head"><h4>Santé du marché</h4><span className={`bf-badge ${H.score < 42 ? 'down' : H.score >= 58 ? 'up' : ''}`}>{H.label}</span></div>
             <Gauge score={H.score} label={H.label} />
-            <div className="bf-label">{H.label}</div>
+            <div className="bf-scoreval"><b>{H.score}</b><span>/ 100</span></div>
             <ul className="bf-parts">
               {H.parts.map((p) => (
                 <li key={p.key}><span>{p.key}</span><i><u style={{ width: `${Math.abs(p.pts) / p.max * 100}%`, marginLeft: p.pts >= 0 ? '50%' : `${50 - Math.abs(p.pts) / p.max * 50}%`, background: p.pts >= 0 ? '#2fbf94' : '#ff6b81' }} /></i><small>{p.detail}</small></li>

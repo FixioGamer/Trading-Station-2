@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 
 /* ==========================================================
    TRADING STATION
@@ -7,36 +7,36 @@
    ========================================================== */
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  --bg: #fafaf8;
-  --surface: #ffffff;
-  --raised: #f5f5f2;
-  --hover: #efefeb;
-  --inset: #f1f1ed;
+  --bg: #121211;
+  --surface: #1a1a18;
+  --raised: #222220;
+  --hover: #2a2a27;
+  --inset: #0e0e0d;
 
-  --border: #e7e6e1;
-  --border-strong: #cfcdc5;
+  --border: #2f2e2a;
+  --border-strong: #44423c;
 
-  --text: #15161a;
-  --text-2: #4b4d54;
-  --text-3: #80838b;
+  --text: #ebe8e1;
+  --text-2: #b3aea2;
+  --text-3: #8c877b;
 
-  --accent: #2f4b8f;
-  --accent-soft: #eef1f9;
-  --accent-border: #b9c5e4;
+  --accent: var(--accent);
+  --accent-soft: #2e2617;
+  --accent-border: #7a5f2b;
 
-  --up: #137a54;
-  --up-soft: #e8f4ee;
-  --up-border: #b6dcc9;
+  --up: #3fb27f;
+  --up-soft: #15291f;
+  --up-border: #2b6b4f;
 
-  --down: #c0362c;
-  --down-soft: #fbeceb;
-  --down-border: #efc5c1;
+  --down: #e5534b;
+  --down-soft: #331a18;
+  --down-border: #7a3732;
 
-  --amber: #b66a12;
-  --amber-soft: #fbf1e3;
-  --amber-border: #e8c99b;
+  --amber: #e8873a;
+  --amber-soft: #35210f;
+  --amber-border: #7a4a1f;
 
   --radius: 8px;
   --radius-sm: 5px;
@@ -175,7 +175,7 @@ p {
   justify-content: space-between;
   gap: 24px;
   padding: 0 24px;
-  background: rgba(250,250,248,0.94);
+  background: rgba(18, 18, 17, 0.94);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(12px);
 }
@@ -194,7 +194,7 @@ p {
   place-items: center;
   border-radius: 9px;
   background: var(--accent);
-  color: #ffffff;
+  color: #17130a;
   font-weight: 700;
   font-size: 18px;
 }
@@ -253,7 +253,7 @@ p {
   place-items: center;
   border-radius: 10px;
   background: var(--accent);
-  color: #ffffff;
+  color: #17130a;
   font-size: 12px;
   font-weight: 700;
 }
@@ -291,7 +291,7 @@ p {
 }
 
 .market-pill.open {
-  color: var(--up);
+  color: #b9f0d9;
   border-color: var(--up-border);
   background: var(--up-soft);
 }
@@ -389,13 +389,13 @@ p {
 }
 
 .alert.error {
-  color: var(--down);
+  color: #ffc2cb;
   background: var(--down-soft);
   border-color: var(--down-border);
 }
 
 .alert.warn {
-  color: var(--accent);
+  color: #f5dba2;
   background: var(--amber-soft);
   border-color: var(--amber-border);
 }
@@ -434,7 +434,7 @@ p {
 }
 
 .btn-primary {
-  color: #ffffff;
+  color: #17130a;
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -444,33 +444,33 @@ p {
 }
 
 .btn-danger {
-  color: var(--down);
+  color: #ffbcc6;
   background: var(--down-soft);
   border-color: var(--down-border);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: var(--down-soft);
+  background: #4a2330;
 }
 
 .btn-up {
-  color: var(--up);
+  color: #b9f0d9;
   background: var(--up-soft);
   border-color: var(--up-border);
 }
 
 .btn-up:hover:not(:disabled) {
-  background: var(--up-soft);
+  background: #184034;
 }
 
 .btn-down {
-  color: var(--down);
+  color: #ffbcc6;
   background: var(--down-soft);
   border-color: var(--down-border);
 }
 
 .btn-down:hover:not(:disabled) {
-  background: var(--down-soft);
+  background: #4a2330;
 }
 
 .btn.block {
@@ -497,14 +497,14 @@ p {
 
 .input:hover,
 .select:hover {
-  border-color: var(--border-strong);
+  border-color: #5a574f;
 }
 
 .input:focus,
 .select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(47,75,143,0.16);
+  box-shadow: 0 0 0 3px rgba(139,157,255,0.16);
 }
 
 .input-compact {
@@ -751,12 +751,12 @@ th.num .th-sort {
 }
 
 .dir-tag.long {
-  color: var(--up);
+  color: #b9f0d9;
   background: var(--up-soft);
 }
 
 .dir-tag.short {
-  color: var(--down);
+  color: #ffbcc6;
   background: var(--down-soft);
 }
 
@@ -771,17 +771,17 @@ th.num .th-sort {
 }
 
 .badge.pending {
-  color: var(--accent);
+  color: #f5dba2;
   background: var(--amber-soft);
 }
 
 .badge.done {
-  color: var(--up);
+  color: #b9f0d9;
   background: var(--up-soft);
 }
 
 .badge.rejected {
-  color: var(--down);
+  color: #ffbcc6;
   background: var(--down-soft);
 }
 
@@ -1250,13 +1250,13 @@ th.num .th-sort {
 }
 
 .side-toggle button.buy.on {
-  color: var(--up);
+  color: #b9f0d9;
   background: var(--up-soft);
   border-color: var(--up);
 }
 
 .side-toggle button.sell.on {
-  color: var(--down);
+  color: #ffbcc6;
   background: var(--down-soft);
   border-color: var(--down);
 }
@@ -1322,7 +1322,7 @@ th.num .th-sort {
 .btn-submit {
   height: 46px;
   margin-top: 6px;
-  color: #ffffff;
+  color: #052018;
   background: var(--up);
   border: 0;
   border-radius: var(--radius-sm);
@@ -1332,7 +1332,7 @@ th.num .th-sort {
 }
 
 .btn-submit:hover {
-  background: var(--up);
+  background: #4ccb9b;
 }
 
 .btn-submit.sell {
@@ -1341,11 +1341,11 @@ th.num .th-sort {
 }
 
 .btn-submit.sell:hover {
-  background: var(--down);
+  background: #f8697c;
 }
 
 .btn-submit.confirm {
-  box-shadow: 0 0 0 3px rgba(47,75,143,0.45);
+  box-shadow: 0 0 0 3px rgba(139,157,255,0.45);
 }
 
 .disclaimer {
@@ -1380,7 +1380,7 @@ th.num .th-sort {
   border-radius: var(--radius-sm);
   font-size: 13px;
   line-height: 1.5;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   animation: toast-in 0.18s ease-out;
 }
 
@@ -1471,7 +1471,7 @@ th.num .th-sort {
     height: 62px;
     gap: 0;
     padding-bottom: env(safe-area-inset-bottom, 0);
-    background: rgba(250,250,248,0.97);
+    background: rgba(18, 18, 17, 0.97);
     border-top: 1px solid var(--border);
     backdrop-filter: blur(12px);
   }
@@ -1563,7 +1563,7 @@ th.num .th-sort {
 }
 
 .live-pill.live {
-  color: var(--up);
+  color: #b9f0d9;
   border-color: var(--up-border);
   background: var(--up-soft);
 }
@@ -1574,7 +1574,7 @@ th.num .th-sort {
 }
 
 .live-pill.error {
-  color: var(--down);
+  color: #ffc2cb;
   border-color: var(--down-border);
   background: var(--down-soft);
 }
@@ -1605,7 +1605,7 @@ th.num .th-sort {
 
 @keyframes flash-up {
   from {
-    background: rgba(19,122,84,0.4);
+    background: rgba(46, 189, 133, 0.4);
   }
   to {
     background: transparent;
@@ -1614,7 +1614,7 @@ th.num .th-sort {
 
 @keyframes flash-down {
   from {
-    background: rgba(192,54,44,0.4);
+    background: rgba(246, 70, 93, 0.4);
   }
   to {
     background: transparent;

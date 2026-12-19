@@ -86,12 +86,18 @@ function addCyl(a: Acc, cx: number, y0: number, cz: number, r: number, h: number
   }
 }
 
+/* ---------- couleur propre à chaque secteur (pour lire la ville d'un coup d'œil) ---------- */
+const SECTOR_PALETTE = ['#ff5d73', '#ffb020', '#2ee6a6', '#3da5ff', '#b36bff', '#ff7ac8', '#e8e84a', '#22d3ee', '#ff8a3d', '#7cf05b', '#6c7bff', '#ff4fd8', '#34d1bf', '#f26b3a'];
+let SECTOR_COL = new Map<string, number[]>();
+const hexToRgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+
 /* ---------- un bâtiment ---------- */
 function buildTower(a: Acc, b: any, i: number, norm: number, beacons: number[][], litBoost: number) {
   const style = styleOf(b.sector);
   const rnd = mulberry32(hashStr(b.symbol));
   const H = b.h;
-  const tint = TINT[style].map((v) => v * (0.9 + rnd() * 0.2));
+  const sc = SECTOR_COL.get(b.sector) ?? [0.6, 0.6, 0.6];
+  const tint = TINT[style].map((v, k) => (v * 0.25 + sc[k] * 0.8) * (0.9 + rnd() * 0.2));
   const lit = Math.min(0.95, 0.22 + 0.7 * norm + litBoost);
   const base: Opt = { color: tint, win: 1, id: i, lit };
   const dark = { color: tint.map((v) => v * 0.55), win: 0, id: i, lit };
@@ -196,6 +202,7 @@ export function buildCity(ctx: any, setTip: (t: any) => void, city: any, volBySy
   ground.rotation.x = -Math.PI / 2;
   scene.add(ground);
 
+  SECTOR_COL = new Map(); [...new Set(city.districts.map((d: any) => d.name))].sort().forEach((n: any, k: number) => SECTOR_COL.set(n, hexToRgb(SECTOR_PALETTE[k % SECTOR_PALETTE.length])));
   const xs = [...new Set(city.districts.map((d: any) => Math.round(d.x * 10) / 10))].sort((p: any, q: any) => p - q) as number[];
   const zs = [...new Set(city.districts.map((d: any) => Math.round(d.z * 10) / 10))].sort((p: any, q: any) => p - q) as number[];
   const halfW = Math.max(...city.districts.map((d: any) => d.width), 2) / 2 + 0.7;
@@ -208,7 +215,7 @@ export function buildCity(ctx: any, setTip: (t: any) => void, city: any, volBySy
   lanesX.forEach((x) => { const r = new THREE.Mesh(new THREE.PlaneGeometry(1.3, maxZ - minZ), roadMat); r.rotation.x = -Math.PI / 2; r.position.set(x, 0.02, (minZ + maxZ) / 2); scene.add(r); lanes.push({ ax: 'z', f: x }); });
   lanesZ.forEach((z) => { const r = new THREE.Mesh(new THREE.PlaneGeometry(maxX - minX, 1.3), roadMat); r.rotation.x = -Math.PI / 2; r.position.set((minX + maxX) / 2, 0.021, z); scene.add(r); lanes.push({ ax: 'x', f: z }); });
   city.districts.forEach((d: any) => {
-    const p = new THREE.Mesh(new THREE.BoxGeometry(d.width + 0.9, 0.08, d.width + 0.9), new THREE.MeshStandardMaterial({ color: 0x172033, roughness: 0.8 }));
+    const p = new THREE.Mesh(new THREE.BoxGeometry(d.width + 0.9, 0.08, d.width + 0.9), new THREE.MeshStandardMaterial({ color: new THREE.Color(...(SECTOR_COL.get(d.name) ?? [0.1, 0.12, 0.2]).map((v: number) => v * 0.35)), emissive: new THREE.Color(...(SECTOR_COL.get(d.name) ?? [0, 0, 0])), emissiveIntensity: 0.22, roughness: 0.8 }));
     p.position.set(d.x, 0.04, d.z);
     scene.add(p);
   });
@@ -309,7 +316,7 @@ export function buildCity(ctx: any, setTip: (t: any) => void, city: any, volBySy
   // noms de quartiers
   city.districts.forEach((d: any) => {
     const c = document.createElement('canvas'); c.width = 512; c.height = 128;
-    const g = c.getContext('2d')!; g.font = '600 56px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#b9cdf2'; g.fillText(d.name, 256, 64);
+    const g = c.getContext('2d')!; g.font = '600 56px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#' + (SECTOR_COL.get(d.name) ?? [0.7, 0.8, 0.95]).map((v: number) => Math.round(Math.min(1, v * 0.7 + 0.3) * 255).toString(16).padStart(2, '0')).join(''); g.shadowColor = '#000'; g.shadowBlur = 10; g.fillText(d.name, 256, 64);
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
     sp.scale.set(7, 1.75, 1); sp.position.set(d.x, 13.5, d.z);
     scene.add(sp);

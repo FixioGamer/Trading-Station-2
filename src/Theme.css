@@ -5,6 +5,14 @@
    ========================================================= */
 
 :root {
+  color-scheme: dark;
+  --bg: #0b0b0c; --surface: #111113; --raised: #17171a; --hover: #1e1e22; --inset: #080809;
+  --border: #232327; --border-strong: #34343a;
+  --text: #ececee; --text-2: #a6a7ae; --text-3: #70727b;
+  --accent: #8b9dff; --accent-soft: #1a1e33; --accent-border: #3a4478;
+  --up: #3fb27f; --up-soft: #12261d; --up-border: #24604a;
+  --down: #e5534b; --down-soft: #2c1614; --down-border: #6e312d;
+  --amber: #e0a458; --amber-soft: #2a2010; --amber-border: #6b4a1f;
   --font: 'Inter', 'Segoe UI', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Consolas, monospace;
   --radius: 10px;
@@ -105,7 +113,7 @@ h3 { font-size: 15px; }
   height: var(--header-h);
   display: flex; align-items: center; justify-content: flex-end; gap: 18px;
   padding: 0 40px;
-  background: rgba(250, 250, 248, 0.88);
+  background: rgba(11, 11, 12, 0.88);
   backdrop-filter: saturate(1.4) blur(10px);
   border-bottom: 1px solid var(--border);
 }
@@ -135,8 +143,8 @@ tbody tr:hover td { background: var(--raised); }
 td.num, th.num, .num { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum'; }
 
 .btn, button.btn { border-radius: var(--radius-sm); font-weight: 500; box-shadow: none; }
-.btn-primary { background: var(--text); border-color: var(--text); color: #fff; }
-.btn-primary:hover { background: #2a2c33; }
+.btn-primary { background: var(--text); border-color: var(--text); color: var(--bg); }
+.btn-primary:hover { background: #fff; }
 input, select, textarea { border-radius: var(--radius-sm); }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
 
@@ -165,7 +173,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
   .nav-title { display: none; }
   .nav-item { width: auto; white-space: nowrap; padding: 8px 12px; }
   .nav-item.active::before { display: none; }
-  .nav-item.active { background: var(--text); color: #fff; }
-  .nav-item.active .nav-ico { stroke: #fff; }
+  .nav-item.active { background: var(--raised); color: var(--text); }
   .page { grid-column: 1; grid-row: 4; padding: 20px 16px 60px; }
 }

@@ -198,3 +198,34 @@ export function PatternTrainer() {
     </div>
   );
 }
+
+/* ---- publication de résultats ---- */
+export function Earnings() {
+  const [epsC, setEpsC] = useState(1.0);
+  const [epsA, setEpsA] = useState(1.1);
+  const [revC, setRevC] = useState(10);
+  const [revA, setRevA] = useState(10.2);
+  const [guide, setGuide] = useState<'haut' | 'ligne' | 'bas'>('ligne');
+  const eps = epsC ? ((epsA - epsC) / Math.abs(epsC)) * 100 : 0;
+  const rev = revC ? ((revA - revC) / Math.abs(revC)) * 100 : 0;
+  const score = (eps > 2 ? 1 : eps < -2 ? -1 : 0) + (rev > 1 ? 1 : rev < -1 ? -1 : 0) + (guide === 'haut' ? 2 : guide === 'bas' ? -2 : 0);
+  const verdict = score >= 3 ? 'Réaction probablement très positive' : score >= 1 ? 'Réaction probablement positive' : score <= -3 ? 'Réaction probablement très négative' : score <= -1 ? 'Réaction probablement négative' : 'Réaction incertaine, souvent faible';
+  return (
+    <div className="ac-tool">
+      <h4>Simulateur : comment le marché lit une publication</h4>
+      <div className="ac-grid">
+        <Field label="BPA attendu (consensus)" value={epsC} onChange={setEpsC} />
+        <Field label="BPA publié" value={epsA} onChange={setEpsA} />
+        <Field label="Chiffre d’affaires attendu (Md)" value={revC} onChange={setRevC} />
+        <Field label="Chiffre d’affaires publié (Md)" value={revA} onChange={setRevA} />
+        <label className="ac-field">Guidance (prévision)<select value={guide} onChange={(e) => setGuide(e.target.value as any)}><option value="haut">Au-dessus des attentes</option><option value="ligne">En ligne</option><option value="bas">En dessous des attentes</option></select></label>
+      </div>
+      <div className="ac-out">
+        <div><span>Surprise sur le BPA</span><strong className={eps >= 0 ? 'pos' : 'neg'}>{eps >= 0 ? '+' : ''}{num(eps, 1)} %</strong></div>
+        <div><span>Surprise sur le chiffre d’affaires</span><strong className={rev >= 0 ? 'pos' : 'neg'}>{rev >= 0 ? '+' : ''}{num(rev, 1)} %</strong></div>
+        <div><span>Lecture simplifiée</span><strong className={score > 0 ? 'pos' : score < 0 ? 'neg' : ''}>{verdict}</strong></div>
+      </div>
+      <p className="muted">Règle pédagogique très simplifiée : la guidance pèse double. En réalité, la réaction dépend aussi de ce que le marché avait déjà « intégré » dans le prix, du secteur et du contexte.</p>
+    </div>
+  );
+}

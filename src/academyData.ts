@@ -1,7 +1,13 @@
 /* Contenu de l'Académie Meridian. Texte pédagogique uniquement : rien ici n'est un conseil d'investissement.
    Marqueurs dans le texte : **gras**, `code`. */
 
-export type CaseSeries = { label: string; color: string; symbol?: string; points?: [string, number][] };
+export type CaseSeries = {
+  label: string; color: string; symbol?: string; points?: [string, number][];
+  /** afficher le cours brut (sans base 100) */ raw?: boolean;
+  /** superposer une moyenne mobile de N jours */ ma?: number;
+  /** marquer automatiquement les croisements prix / moyenne mobile */ markCross?: boolean;
+  /** valeurs brutes sur l'axe de gauche (taux, inflation en %) */ axis?: 'left';
+};
 export type CaseStudy = {
   title: string;
   from: string;
@@ -16,15 +22,16 @@ export type Lesson = {
   title: string;
   body: string[];
   key?: string[];
-  tool?: 'sizer' | 'expectancy' | 'perf' | 'rr' | 'compound' | 'recovery' | 'payoff' | 'valuation' | 'trainer';
+  tool?: 'sizer' | 'expectancy' | 'perf' | 'rr' | 'compound' | 'recovery' | 'payoff' | 'valuation' | 'trainer' | 'earnings';
   study?: CaseStudy;
 };
 export type Quiz = { q: string; options: string[]; answer: number; why: string };
-export type Module = { id: string; title: string; level: 'Débutant' | 'Intermédiaire' | 'Avancé'; minutes: number; intro: string; lessons: Lesson[]; quiz: Quiz[] };
+export type Module = { part: string; id: string; title: string; level: 'Débutant' | 'Intermédiaire' | 'Avancé'; minutes: number; intro: string; lessons: Lesson[]; quiz: Quiz[] };
 
 export const MODULES: Module[] = [
   /* ================================================================= 1 */
   {
+    part: 'Bourse et trading',
     id: 'bases',
     title: 'Comment fonctionne la bourse',
     level: 'Débutant',
@@ -98,6 +105,7 @@ export const MODULES: Module[] = [
 
   /* ================================================================= 2 */
   {
+    part: 'Bourse et trading',
     id: 'graphiques',
     title: 'Lire un graphique : tendances, supports et résistances',
     level: 'Débutant',
@@ -140,7 +148,7 @@ export const MODULES: Module[] = [
           title: 'Exercice : repère les zones sur le S&P 500 en 2022',
           from: '2021-12-01',
           to: '2022-12-31',
-          series: [{ label: 'SPY (S&P 500)', color: '#1d7fd1', symbol: 'SPY' }],
+          series: [{ label: 'SPY (S&P 500)', color: '#7dd3fc', symbol: 'SPY' }],
           read: [
             'Observe la chute de janvier à juin 2022, le rebond de l’été, puis le nouveau creux d’octobre : le creux de juin a fait office de support, et l’été de 2022 a buté sur une résistance avant de rechuter.',
             'Exercice : trace sur papier les deux niveaux où le prix a rebondi le plus souvent, puis vérifie sur le graphique principal de Meridian (SPY, journalier).',
@@ -178,6 +186,7 @@ export const MODULES: Module[] = [
 
   /* ================================================================= 3 */
   {
+    part: 'Bourse et trading',
     id: 'indicateurs',
     title: 'Les indicateurs techniques qui comptent',
     level: 'Intermédiaire',
@@ -194,6 +203,52 @@ export const MODULES: Module[] = [
           'Les moyennes servent aussi de **support/résistance dynamique** : dans une tendance saine, le prix rebondit souvent sur la MM 20 ou 50.',
         ],
         key: ['EMA réagit plus vite que SMA.', 'Les croisements sont en retard : ils confirment, ils ne prédisent pas.', 'Inutiles en marché sans tendance (range).'],
+      },
+      {
+        id: 'cassure22',
+        title: 'Exemple réel : le S&P 500 casse sa moyenne mobile à 200 jours (2022)',
+        body: [
+          'Voici le S&P 500 (via SPY) avec sa **MM 200** en pointillés jaunes. Pendant des mois, le prix reste au-dessus : tendance de fond haussière. Début 2022, il **casse** la moyenne vers le bas et peine ensuite à la reconquérir. Les flèches rouges et vertes marquent chaque passage du prix sous ou au-dessus de la moyenne.',
+          'Ce qu’il faut observer : la cassure n’a pas annoncé le bas exact (le marché a encore perdu une partie importante), mais elle a signalé un **changement de régime** : on est passé d’un marché où l’on achète les creux à un marché où les rebonds se vendent. Elle ne prédit pas, elle classe l’environnement.',
+          'Utilisation prudente : beaucoup de professionnels réduisent leur risque quand un indice est sous sa MM 200, et le reprennent quand il repasse au-dessus. Teste cette règle dans le constructeur de stratégies (indicateur « moyenne simple » de période 200, avec la condition « croise au-dessus » ou « croise en dessous »).',
+        ],
+        key: ['MM 200 = tendance de fond', 'La cassure classe le régime, elle ne prédit pas le bas', 'Signal en retard mais utile pour limiter les gros drawdowns'],
+        study: {
+          title: 'SPY (S&P 500) et sa MM 200 : septembre 2021 à décembre 2022',
+          from: '2021-09-01', to: '2022-12-31',
+          series: [{ label: 'SPY (prix)', color: '#7dd3fc', symbol: 'SPY', raw: true, ma: 200, markCross: true }],
+          read: ['Repère la première flèche rouge : c’est la cassure. Observe ensuite les rebonds qui échouent sur la moyenne, qui joue le rôle de résistance dynamique.', 'Combien de temps le prix passe-t-il sous la moyenne ? Compare avec la durée de la hausse précédente.'],
+        },
+      },
+      {
+        id: 'covid-ma',
+        title: 'Exemple réel : le krach du Covid et la MM 200 (2020)',
+        body: [
+          'Février-mars 2020 : le prix s’effondre en quelques semaines et traverse la MM 200 en pleine chute. Le signal est **tardif** (la moyenne est calculée sur 200 jours) : la cassure arrive après une grande partie de la baisse.',
+          'La suite est tout aussi instructive : le rebond en V ramène le prix au-dessus de la MM 200 en quelques mois. Un investisseur qui était sorti à la cassure a évité une partie de la baisse, mais a aussi racheté plus haut. Aucun indicateur ne fait tout bien : c’est un compromis entre **protection** et **retard**.',
+        ],
+        key: ['Un signal de moyenne mobile est toujours en retard', 'En marché en V, on sort tard et on rentre plus haut', 'Protection contre les longues baisses, coût en cas de faux signal'],
+        study: {
+          title: 'SPY et sa MM 200 : octobre 2019 à décembre 2020',
+          from: '2019-10-01', to: '2020-12-31',
+          series: [{ label: 'SPY (prix)', color: '#7dd3fc', symbol: 'SPY', raw: true, ma: 200, markCross: true }],
+          read: ['Repère le moment de la cassure et compare le niveau du prix à cet instant avec le plus bas atteint ensuite.', 'Quand la flèche verte revient, à quel niveau est le prix par rapport à la cassure ?'],
+        },
+      },
+      {
+        id: 'faux-signaux',
+        title: 'Exemple réel : les faux signaux en marché sans tendance',
+        body: [
+          'Une moyenne mobile fonctionne bien quand le marché a une tendance, et mal quand il fait du **surplace**. Ici, les petites valeurs (IWM) oscillent autour de leur MM 200 : le prix la traverse plusieurs fois, chaque cassure est suivie d’un retour, et un système qui trade chaque croisement accumule de petites pertes et des frais. C’est le « whipsaw ».',
+          'Comment s’en protéger : exiger une **confirmation** (clôture au-dessus pendant plusieurs jours, ou un écart minimum de quelques pourcents), combiner avec un filtre de volatilité, ou accepter que cette règle simple ait des périodes ingrates.',
+        ],
+        key: ['Pas de tendance = beaucoup de faux signaux', 'Les frais aggravent les allers-retours', 'Confirmation et filtres réduisent le bruit'],
+        study: {
+          title: 'IWM (petites valeurs américaines) et sa MM 200 : juin 2018 à décembre 2019',
+          from: '2018-06-01', to: '2019-12-31',
+          series: [{ label: 'IWM (prix)', color: '#7dd3fc', symbol: 'IWM', raw: true, ma: 200, markCross: true }],
+          read: ['Compte les flèches : chaque paire rouge/verte est un aller-retour potentiellement perdant.', 'Compare avec l’exemple de 2022 : le nombre de croisements est-il plus faible quand la tendance est claire ?'],
+        },
       },
       {
         id: 'rsi',
@@ -246,6 +301,7 @@ export const MODULES: Module[] = [
 
   /* ================================================================= 4 */
   {
+    part: 'Bourse et trading',
     id: 'risque',
     title: 'Gestion du risque et du capital',
     level: 'Intermédiaire',
@@ -328,6 +384,7 @@ export const MODULES: Module[] = [
 
   /* ================================================================= 5 */
   {
+    part: 'Bourse et trading',
     id: 'performance',
     title: 'Mesurer la performance : Sharpe, Sortino, drawdown',
     level: 'Avancé',
@@ -395,6 +452,7 @@ export const MODULES: Module[] = [
 
   /* ================================================================= 6 */
   {
+    part: 'Macroéconomie',
     id: 'macro',
     title: 'Macroéconomie : comment les marchés réagissent',
     level: 'Intermédiaire',
@@ -422,6 +480,16 @@ export const MODULES: Module[] = [
           'La **courbe des taux** compare taux courts (2 ans) et longs (10 ans). Normalement les longs sont plus hauts. Quand les taux courts dépassent les longs (**courbe inversée**), elle a historiquement précédé la plupart des récessions américaines, avec un délai de 6 à 24 mois. C’est un signal d’alerte, pas un chronomètre.',
         ],
         key: ['Taux ↑ : pression sur les valeurs de croissance.', 'Courbe inversée : historiquement signal de récession (avec délai).'],
+      },
+      {
+        id: 'inflation',
+        title: 'L’inflation : pourquoi les banques centrales montent les taux',
+        body: [
+          'L’**inflation** est la hausse générale des prix. Quand elle s’emballe, l’argent perd du pouvoir d’achat. La banque centrale a pour mission de la contenir (la Fed vise environ 2 % par an). Son levier principal : le **taux directeur**. En le montant, elle renchérit le crédit : les ménages empruntent moins, les entreprises investissent moins, la demande ralentit et les prix cessent de monter. C’est efficace mais douloureux : le prix à payer est un ralentissement, voire une récession.',
+          'Les effets sur les marchés suivent une chaîne logique. Taux en hausse → les **obligations** existantes (qui paient un coupon plus faible) baissent de prix, d’autant plus que leur maturité est longue → les **actions de croissance** reculent (leurs profits lointains sont actualisés plus lourdement) → le **dollar** a tendance à monter → les entreprises très endettées souffrent.',
+          'Attention à l’**inflation réelle** : un rendement obligataire de 8 % avec une inflation de 12 % est un rendement réel de −4 %. C’est ce qui s’est passé dans les années 1970 : les obligations « sûres » ont fait perdre du pouvoir d’achat à leurs détenteurs. Les trois cas suivants (1973-74, 1979-82, 2007-09) montrent la chaîne en action avec des repères historiques.',
+        ],
+        key: ['Inflation ↑ → banque centrale monte les taux', 'Taux ↑ → obligations ↓, croissance ↓, dollar ↑', 'Rendement réel = rendement nominal − inflation'],
       },
       {
         id: 'cycle',
@@ -455,14 +523,70 @@ export const MODULES: Module[] = [
           to: '2009-12-31',
           approx: true,
           series: [
-            { label: 'S&P 500', color: '#1d7fd1', points: [['2007-10-09', 1565], ['2008-03-17', 1276], ['2008-09-12', 1251], ['2008-09-15', 1192], ['2008-10-10', 899], ['2008-11-20', 752], ['2008-12-31', 903], ['2009-03-09', 677], ['2009-06-30', 919], ['2009-12-31', 1115]] },
-            { label: 'Pétrole WTI', color: '#c8860a', points: [['2007-10-09', 82], ['2008-03-17', 107], ['2008-07-11', 145], ['2008-09-15', 95], ['2008-10-10', 77], ['2008-12-19', 34], ['2009-03-09', 47], ['2009-12-31', 79]] },
-            { label: 'EUR/USD', color: '#7c5cd6', points: [['2007-10-09', 1.42], ['2008-03-17', 1.56], ['2008-07-15', 1.6], ['2008-09-15', 1.42], ['2008-10-27', 1.25], ['2008-12-31', 1.4], ['2009-03-09', 1.26], ['2009-12-31', 1.43]] },
+            { label: 'S&P 500', color: '#7dd3fc', points: [['2007-10-09', 1565], ['2008-03-17', 1276], ['2008-09-12', 1251], ['2008-09-15', 1192], ['2008-10-10', 899], ['2008-11-20', 752], ['2008-12-31', 903], ['2009-03-09', 677], ['2009-06-30', 919], ['2009-12-31', 1115]] },
+            { label: 'Pétrole WTI', color: '#f0c35a', points: [['2007-10-09', 82], ['2008-03-17', 107], ['2008-07-11', 145], ['2008-09-15', 95], ['2008-10-10', 77], ['2008-12-19', 34], ['2009-03-09', 47], ['2009-12-31', 79]] },
+            { label: 'EUR/USD', color: '#c084fc', points: [['2007-10-09', 1.42], ['2008-03-17', 1.56], ['2008-07-15', 1.6], ['2008-09-15', 1.42], ['2008-10-27', 1.25], ['2008-12-31', 1.4], ['2009-03-09', 1.26], ['2009-12-31', 1.43]] },
           ],
           read: [
             'Les valeurs sont des repères approximatifs arrondis, pas des cotations exactes : la source de données gratuite de Meridian ne remonte pas avant 2016.',
             'À lire : les actions chutent par paliers autour de Lehman (septembre 2008) ; le pétrole s’effondre encore plus fort que les actions ; l’euro baisse (dollar refuge) puis rebondit quand la Fed injecte des liquidités.',
           ],
+        },
+      },
+      {
+        id: 'case08infl',
+        title: 'Cas historique : 2008, l’inflation pétrolière puis la déflation',
+        body: [
+          'Au printemps-été 2008, le baril de pétrole atteint environ 145 $ et l’inflation américaine grimpe vers **5,6 %** (juillet 2008) : la Fed hésite, car la crise financière naissante appelle des baisses de taux alors que l’inflation les décourage. Elle finit par choisir la stabilité du système financier.',
+          'Après Lehman (septembre), la demande s’effondre : le pétrole chute, l’inflation retombe à zéro fin 2008, puis devient **négative** en 2009 (déflation). Les taux directeurs sont ramenés à quasi zéro, et les rendements des obligations d’État baissent : leurs prix montent. Ici, les obligations ont **protégé** le portefeuille, à l’inverse des années 1970.',
+        ],
+        study: {
+          title: '2007-2009 : inflation, taux de la Fed et actions (repères approximatifs)',
+          from: '2007-10-01', to: '2009-12-31', approx: true,
+          series: [
+            { label: 'Inflation (CPI, % sur un an)', color: '#f0c35a', axis: 'left', points: [['2007-10-01', 3.5], ['2008-01-01', 4.3], ['2008-07-01', 5.6], ['2008-10-01', 3.7], ['2008-12-01', 0.1], ['2009-07-01', -2.1], ['2009-12-01', 2.7]] },
+            { label: 'Taux de la Fed (%)', color: '#c084fc', axis: 'left', points: [['2007-10-01', 4.75], ['2008-01-01', 3.0], ['2008-03-17', 2.25], ['2008-04-30', 2.0], ['2008-10-08', 1.5], ['2008-12-16', 0.125], ['2009-12-31', 0.125]] },
+            { label: 'S&P 500 (base 100)', color: '#7dd3fc', points: [['2007-10-09', 1565], ['2008-03-17', 1276], ['2008-09-15', 1192], ['2008-11-20', 752], ['2009-03-09', 677], ['2009-12-31', 1115]] },
+          ],
+          read: ['Observe la courbe jaune (inflation) puis violette (taux) : la Fed baisse ses taux alors que l’inflation est encore haute, signe que le risque financier a pris le dessus.', 'Axe de gauche : pourcentages (inflation, taux). Axe de droite : S&P 500 en base 100.'],
+        },
+      },
+      {
+        id: 'case73',
+        title: 'Cas historique : 1973-1974, l’inflation explose',
+        body: [
+          'Début des années 1970 : choc pétrolier de 1973 (l’embargo de l’OPEP quadruple presque le prix du baril), fin du système de Bretton Woods, dépenses publiques élevées. L’inflation américaine passe d’environ **3 %** à plus de **12 %** fin 1974. La Fed monte ses taux autour de 12-13 % en 1974, mais par à-coups et en cédant à la pression politique.',
+          'Résultat : le S&P 500 perd environ **48 %** entre janvier 1973 et octobre 1974, l’une des plus grosses baisses d’après-guerre. Les obligations, elles, offrent un rendement nominal qui ne compense pas l’inflation : le rendement **réel** est négatif. C’est la « stagflation » : croissance faible, inflation forte, un cas où ni les actions ni les obligations ne protègent.',
+        ],
+        study: {
+          title: '1972-1975 : inflation, taux de la Fed et S&P 500 (repères approximatifs)',
+          from: '1972-12-01', to: '1975-12-31', approx: true,
+          series: [
+            { label: 'Inflation (CPI, % sur un an)', color: '#f0c35a', axis: 'left', points: [['1972-12-01', 3.4], ['1973-06-01', 6.0], ['1973-12-01', 8.7], ['1974-06-01', 11.1], ['1974-12-01', 12.3], ['1975-06-01', 9.3], ['1975-12-01', 6.9]] },
+            { label: 'Taux de la Fed (%)', color: '#c084fc', axis: 'left', points: [['1972-12-01', 5.3], ['1973-06-01', 8.5], ['1973-12-01', 9.9], ['1974-06-01', 11.9], ['1974-12-01', 9.4], ['1975-06-01', 5.4], ['1975-12-01', 5.2]] },
+            { label: 'S&P 500 (base 100)', color: '#7dd3fc', points: [['1973-01-11', 120], ['1973-06-01', 105], ['1973-12-01', 97], ['1974-06-01', 93], ['1974-10-03', 62], ['1974-12-01', 68], ['1975-06-01', 95], ['1975-12-01', 90]] },
+          ],
+          read: ['Regarde l’écart entre la courbe d’inflation et celle des taux : en 1973-74, les taux restent sous l’inflation pendant une grande partie de la période. Les taux **réels** sont négatifs, ce qui explique en partie pourquoi l’inflation a pu s’installer.', 'Le point bas des actions (octobre 1974) arrive quand la Fed relève enfin franchement les taux et que l’inflation commence à plafonner.'],
+        },
+      },
+      {
+        id: 'case79',
+        title: 'Cas historique : 1979-1982, Volcker et le choc des taux',
+        body: [
+          'En 1979, Paul Volcker prend la tête de la Fed avec une mission : **briser l’inflation**, quel qu’en soit le coût. Les taux directeurs montent jusqu’à environ **19-20 %** en 1980-81, le rendement du Trésor à 10 ans atteint un pic d’environ **15,8 %** en septembre 1981. Les obligations qui avaient été émises à bas taux perdent une grande part de leur valeur de marché.',
+          'L’économie plonge dans une double récession (1980 et 1981-82), le chômage dépasse 10 %. Mais l’inflation retombe de près de 15 % à moins de 4 % en 1982-83. En août 1982, le S&P 500 atteint un plancher d’environ 102 et démarre l’un des plus longs marchés haussiers de l’histoire, porté par la baisse des taux. À l’inverse des années 1970, les **obligations** deviennent alors très attractives : acheter un rendement de 14 % avant son recul a rapporté des gains considérables.',
+          'La leçon : **combattre l’inflation fait mal à court terme, mais la maîtriser prépare le cycle suivant**. Et le moment où l’inflation plafonne, puis où les taux cessent de monter, est historiquement un point d’inflexion pour les marchés.',
+        ],
+        study: {
+          title: '1978-1983 : inflation, taux de la Fed, taux à 10 ans et S&P 500 (repères approximatifs)',
+          from: '1978-12-01', to: '1983-06-30', approx: true,
+          series: [
+            { label: 'Inflation (CPI, % sur un an)', color: '#f0c35a', axis: 'left', points: [['1978-12-01', 9.0], ['1979-06-01', 9.6], ['1979-12-01', 13.3], ['1980-03-01', 14.8], ['1980-12-01', 12.5], ['1981-06-01', 9.6], ['1981-12-01', 8.9], ['1982-06-01', 7.1], ['1982-12-01', 3.8], ['1983-06-01', 2.6]] },
+            { label: 'Taux de la Fed (%)', color: '#c084fc', axis: 'left', points: [['1978-12-01', 10.0], ['1979-12-01', 13.8], ['1980-03-01', 17.6], ['1980-06-01', 9.5], ['1980-12-01', 18.9], ['1981-06-01', 19.1], ['1981-12-01', 12.4], ['1982-06-01', 14.2], ['1982-12-01', 8.9], ['1983-06-01', 8.8]] },
+            { label: 'Rendement du Trésor à 10 ans (%)', color: '#ff6b9a', axis: 'left', points: [['1978-12-01', 9.1], ['1979-12-01', 10.3], ['1980-03-01', 12.7], ['1980-12-01', 12.8], ['1981-09-30', 15.8], ['1981-12-01', 13.7], ['1982-06-01', 14.3], ['1982-12-01', 10.5], ['1983-06-01', 10.9]] },
+            { label: 'S&P 500 (base 100)', color: '#7dd3fc', points: [['1978-12-01', 96], ['1979-12-01', 108], ['1980-03-01', 102], ['1980-11-28', 140], ['1981-06-01', 131], ['1981-12-01', 123], ['1982-08-12', 102], ['1982-12-01', 141], ['1983-06-01', 168]] },
+          ],
+          read: ['Observe le décalage : le pic des taux (1981) arrive avant celui des taux à 10 ans, et bien après le pic d’inflation de 1980. Quand les taux baissent à partir de l’été 1982, les actions décollent.', 'Rappel : quand le rendement d’une obligation monte, son prix baisse. Le pic de rendement de 1981 correspond donc au point bas du prix des obligations longues.'],
         },
       },
       {
@@ -478,11 +602,11 @@ export const MODULES: Module[] = [
           from: '2020-01-02',
           to: '2020-12-31',
           series: [
-            { label: 'SPY (actions US)', color: '#1d7fd1', symbol: 'SPY' },
-            { label: 'TLT (obligations longues)', color: '#137a54', symbol: 'TLT' },
-            { label: 'GLD (or)', color: '#c8860a', symbol: 'GLD' },
-            { label: 'USO (pétrole)', color: '#d6457f', symbol: 'USO' },
-            { label: 'UUP (dollar)', color: '#7c5cd6', symbol: 'UUP' },
+            { label: 'SPY (actions US)', color: '#7dd3fc', symbol: 'SPY' },
+            { label: 'TLT (obligations longues)', color: '#2fe0a5', symbol: 'TLT' },
+            { label: 'GLD (or)', color: '#f0c35a', symbol: 'GLD' },
+            { label: 'USO (pétrole)', color: '#ff6b9a', symbol: 'USO' },
+            { label: 'UUP (dollar)', color: '#c084fc', symbol: 'UUP' },
           ],
           read: [
             'Observe mars : les actions chutent, le pétrole plonge davantage, le dollar monte (refuge). Les obligations longues et l’or hésitent brièvement avant de repartir une fois la Fed intervenue.',
@@ -503,11 +627,11 @@ export const MODULES: Module[] = [
           from: '2022-01-03',
           to: '2022-12-30',
           series: [
-            { label: 'SPY (actions US)', color: '#1d7fd1', symbol: 'SPY' },
-            { label: 'QQQ (Nasdaq 100)', color: '#137a54', symbol: 'QQQ' },
-            { label: 'TLT (obligations longues)', color: '#c8860a', symbol: 'TLT' },
-            { label: 'UUP (dollar)', color: '#7c5cd6', symbol: 'UUP' },
-            { label: 'XLE (énergie)', color: '#d6457f', symbol: 'XLE' },
+            { label: 'SPY (actions US)', color: '#7dd3fc', symbol: 'SPY' },
+            { label: 'QQQ (Nasdaq 100)', color: '#2fe0a5', symbol: 'QQQ' },
+            { label: 'TLT (obligations longues)', color: '#f0c35a', symbol: 'TLT' },
+            { label: 'UUP (dollar)', color: '#c084fc', symbol: 'UUP' },
+            { label: 'XLE (énergie)', color: '#ff6b9a', symbol: 'XLE' },
           ],
           read: [
             'Compare la chute de TLT à celle des actions : en 2022, les obligations n’ont pas protégé le portefeuille.',
@@ -527,6 +651,7 @@ export const MODULES: Module[] = [
   },
   /* ================================================================= 7 */
   {
+    part: 'Analyse d’entreprise',
     id: 'fonda',
     title: 'Analyse fondamentale : valoriser une entreprise',
     level: 'Intermédiaire',
@@ -551,6 +676,17 @@ export const MODULES: Module[] = [
           'Le ratio **dette nette / résultat d’exploitation** indique en combien d’années l’entreprise rembourserait sa dette. Au-delà de 3 à 4 ans dans un secteur cyclique, la dette devient un risque quand les taux montent (voir le module Macro).',
         ],
         key: ['PER = prix ÷ bénéfice par action', 'Comparer dans le même secteur', 'Dette élevée + taux en hausse = risque'],
+      },
+      {
+        id: 'lireres',
+        title: 'Lire une publication de résultats pas à pas',
+        body: [
+          'Une publication trimestrielle contient quatre informations à lire **dans cet ordre** : (1) le **bénéfice par action** comparé au consensus, (2) le **chiffre d’affaires** comparé au consensus, (3) les **marges** (la rentabilité s’améliore-t-elle ?), (4) la **prévision** pour la suite (guidance). C’est généralement la guidance qui décide de la réaction du cours.',
+          'Une réaction typique : bénéfice et chiffre d’affaires supérieurs mais guidance en dessous des attentes = le cours baisse souvent. Résultats en dessous mais guidance relevée = il peut monter. Utilise le simulateur ci-dessous pour tester des combinaisons.',
+          'Attention aux **bénéfices ajustés** : beaucoup d’entreprises excluent certains coûts (rémunération en actions, restructurations). Compare toujours avec le bénéfice publié selon les normes comptables.',
+        ],
+        key: ['Ordre de lecture : BPA, chiffre d’affaires, marges, guidance', 'La guidance décide souvent de la réaction', 'Se méfier des bénéfices « ajustés »'],
+        tool: 'earnings',
       },
       {
         id: 'surprise',
@@ -582,6 +718,7 @@ export const MODULES: Module[] = [
   },
   /* ================================================================= 8 */
   {
+    part: 'Portefeuille et produits',
     id: 'options',
     title: 'Options : comprendre avant d’utiliser',
     level: 'Avancé',
@@ -628,6 +765,7 @@ export const MODULES: Module[] = [
   },
   /* ================================================================= 9 */
   {
+    part: 'Portefeuille et produits',
     id: 'portefeuille',
     title: 'Construire un portefeuille : diversification, ETF et durée',
     level: 'Débutant',
@@ -675,6 +813,7 @@ export const MODULES: Module[] = [
   },
   /* ================================================================= 10 */
   {
+    part: 'Microéconomie',
     id: 'micro',
     title: 'Micro-économie : offre, demande et entreprises',
     level: 'Intermédiaire',
@@ -701,6 +840,16 @@ export const MODULES: Module[] = [
         ],
         key: ['Marges durablement élevées = avantage concurrentiel', 'Comparer dans le même secteur', 'Chaque secteur a ses moteurs propres'],
       },
+      {
+        id: 'structures',
+        title: 'Monopole, oligopole, concurrence : quatre structures de marché',
+        body: [
+          'En **concurrence parfaite** (beaucoup de petits producteurs, produit identique), personne n’a de pouvoir sur le prix : les marges tendent vers zéro. En **monopole** (un seul vendeur), le prix et les marges sont élevés, ce qui attire les régulateurs. En **oligopole** (quelques géants, comme les compagnies aériennes, les opérateurs télécoms ou les fabricants de processeurs), les entreprises évitent souvent la guerre des prix et surveillent leurs concurrents. En **concurrence monopolistique** (restauration, mode), les produits sont différenciés par la marque.',
+          'Pour un investisseur : plus une entreprise est protégée de la concurrence (barrières à l’entrée : capital, brevets, effet de réseau, licences), plus ses marges sont durables, mais plus elle est exposée au **risque réglementaire**. Un secteur avec peu de barrières voit ses marges s’éroder dès que les profits attirent des entrants.',
+          'Exercice : choisis trois actions du Briefing (secteurs différents) et demande-toi : combien de concurrents directs ? Quelles barrières à l’entrée ? Qui fixe le prix ?',
+        ],
+        key: ['Barrières à l’entrée = marges durables', 'Oligopole : les concurrents s’observent', 'Fort pouvoir de marché = risque réglementaire'],
+      },
     ],
     quiz: [
       { q: 'Que signifie une demande inélastique ?', options: ['Elle disparaît', 'Elle baisse peu quand le prix monte', 'Elle double quand le prix monte', 'Elle est interdite'], answer: 1, why: 'Les acheteurs restent même si le prix monte (produits de nécessité).' },
@@ -710,6 +859,7 @@ export const MODULES: Module[] = [
   },
   /* ================================================================= 11 */
   {
+    part: 'Trading algorithmique',
     id: 'algo',
     title: 'Trading algorithmique : tester une idée sans se tromper',
     level: 'Avancé',

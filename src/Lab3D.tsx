@@ -280,7 +280,7 @@ function CityScene({ quotes, onOpen, low }: { quotes: any; onOpen: (s: string) =
         <span><i style={{ background: '#2fbf94' }} /> en hausse (anneau et balise de toit)</span>
         <span><i style={{ background: '#6b7080' }} /> stable</span>
         <span><i style={{ background: '#f54560' }} /> en baisse</span>
-        <span>Hauteur = valeur échangée · fenêtres allumées = activité · voitures = animation du marché</span>
+        <span><b>Couleur de l'immeuble et du socle = secteur</b> (le nom du quartier flotte au-dessus, de la même couleur) · hauteur = valeur échangée · fenêtres allumées = activité</span>
       </div>
       <p className="lab-note">
         {have === 0 ? 'Les cotations ne sont pas encore arrivées : ouvre l\'onglet Marchés une seconde puis reviens ici. ' : ''}

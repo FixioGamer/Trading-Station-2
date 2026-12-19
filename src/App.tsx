@@ -104,9 +104,9 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './refcharts';
+import RefChart from './RefChart';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
-import { Logo } from './logo';
+import { Logo } from './Logo';
 import WarrenChat from './WarrenChat';
 import Diagnostic, { installDiagnostics } from './Diagnostic';
 
@@ -115,7 +115,7 @@ const Lab3D = lazy(() => import('./Lab3D'));
 const Academy = lazy(() => import('./Academy'));
 const StrategyLab = lazy(() => import('./StrategyLab'));
 const Briefing = lazy(() => import('./Briefing'));
-const ClassMode = lazy(() => import('./Classmode'));
+const ClassMode = lazy(() => import('./ClassMode'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
@@ -1552,14 +1552,14 @@ function App() {
     candleSeriesRef.current = candles;
     volumeSeriesRef.current = volume;
 
-    sma20Ref.current = line('#c8860a', 'MM20');
-    sma50Ref.current = line('#1d7fd1', 'MM50');
-    sma100Ref.current = line('#7c5cd6', 'MM100');
-    sma200Ref.current = line('#d6457f', 'MM200');
-    ema20Ref.current = line('#0f9b84', 'EMA20');
-    bollUpperRef.current = line('#5a63d6', '', 1);
-    bollMiddleRef.current = line('#7a869f', '', 1);
-    bollLowerRef.current = line('#5a63d6', '', 1);
+    sma20Ref.current = line('#f0c35a', 'MM20');
+    sma50Ref.current = line('#5eb0f0', 'MM50');
+    sma100Ref.current = line('#b79af7', 'MM100');
+    sma200Ref.current = line('#f27fab', 'MM200');
+    ema20Ref.current = line('#47d7be', 'EMA20');
+    bollUpperRef.current = line('#8e95f0', '', 1);
+    bollMiddleRef.current = line('#7c8db3', '', 1);
+    bollLowerRef.current = line('#8e95f0', '', 1);
 
     fitKeyRef.current = '';
 
@@ -1633,7 +1633,7 @@ function App() {
     );
 
     const series = chart.addSeries(LineSeries, {
-      color: '#7c5cd6',
+      color: '#b79af7',
       lineWidth: 2,
       title: 'RSI',
       priceLineVisible: false,
@@ -1697,7 +1697,7 @@ function App() {
     });
 
     const macdLine = chart.addSeries(LineSeries, {
-      color: '#1d7fd1',
+      color: '#5eb0f0',
       lineWidth: 2,
       title: 'MACD',
       priceLineVisible: false,
@@ -1705,7 +1705,7 @@ function App() {
     });
 
     const signalLine = chart.addSeries(LineSeries, {
-      color: '#c8860a',
+      color: '#f0c35a',
       lineWidth: 2,
       title: 'Signal',
       priceLineVisible: false,
@@ -2036,8 +2036,8 @@ function App() {
 
     const series = chart.addSeries(AreaSeries, {
       lineColor: THEME.accent,
-      topColor: 'rgba(47,75,143,0.16)',
-      bottomColor: 'rgba(47,75,143,0)',
+      topColor: 'rgba(139,157,255,0.22)',
+      bottomColor: 'rgba(139,157,255,0)',
       lineWidth: 2,
       priceLineVisible: false,
     });
@@ -2508,15 +2508,15 @@ function App() {
   ];
 
   const overlayOptions = [
-    { label: 'MM 20', active: showMM20, toggle: () => setShowMM20((v) => !v), color: '#c8860a' },
-    { label: 'MM 50', active: showMM50, toggle: () => setShowMM50((v) => !v), color: '#1d7fd1' },
-    { label: 'MM 100', active: showMM100, toggle: () => setShowMM100((v) => !v), color: '#7c5cd6' },
-    { label: 'MM 200', active: showMM200, toggle: () => setShowMM200((v) => !v), color: '#d6457f' },
-    { label: 'EMA 20', active: showEMA20, toggle: () => setShowEMA20((v) => !v), color: '#0f9b84' },
-    { label: 'Bollinger', active: showBollinger, toggle: () => setShowBollinger((v) => !v), color: '#5a63d6' },
-    { label: 'Volume', active: showVolume, toggle: () => setShowVolume((v) => !v), color: '#7a869f' },
-    { label: 'S/R auto', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), color: '#137a54' },
-    { label: 'S/R multi-échelles', active: showAutoSR && srMulti, toggle: () => { setShowAutoSR(true); setSrMulti((v) => !v); }, color: '#7c5cd6' },
+    { label: 'MM 20', active: showMM20, toggle: () => setShowMM20((v) => !v), color: '#f0c35a' },
+    { label: 'MM 50', active: showMM50, toggle: () => setShowMM50((v) => !v), color: '#5eb0f0' },
+    { label: 'MM 100', active: showMM100, toggle: () => setShowMM100((v) => !v), color: '#b79af7' },
+    { label: 'MM 200', active: showMM200, toggle: () => setShowMM200((v) => !v), color: '#f27fab' },
+    { label: 'EMA 20', active: showEMA20, toggle: () => setShowEMA20((v) => !v), color: '#47d7be' },
+    { label: 'Bollinger', active: showBollinger, toggle: () => setShowBollinger((v) => !v), color: '#8e95f0' },
+    { label: 'Volume', active: showVolume, toggle: () => setShowVolume((v) => !v), color: '#7c8db3' },
+    { label: 'S/R auto', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), color: '#2ebd85' },
+    { label: 'S/R multi-échelles', active: showAutoSR && srMulti, toggle: () => { setShowAutoSR(true); setSrMulti((v) => !v); }, color: '#b79af7' },
   ];
 
   const sortHeader = (key: SortKey, label: string, numeric = false) => (

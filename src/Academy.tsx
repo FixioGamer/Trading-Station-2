@@ -1,10 +1,13 @@
 // @ts-nocheck
 /* Onglet Académie : cours interactif (modules, quiz, calculateurs, cas historiques avec vrais graphiques). */
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { createChart, LineSeries } from 'lightweight-charts';
-import { Compound, Recovery, Payoff, Valuation, PatternTrainer } from './AcademyTools';
+import { createChart, LineSeries, createSeriesMarkers } from 'lightweight-charts';
+import { Compound, Recovery, Payoff, Valuation, PatternTrainer, Earnings } from './AcademyTools';
 import { MODULES, type CaseStudy, type Lesson, type Module } from './academyData';
 import { dailyReturns } from './Lab3DMath';
+
+const PART_ORDER = ['Bourse et trading', 'Analyse d’entreprise', 'Macroéconomie', 'Microéconomie', 'Portefeuille et produits', 'Trading algorithmique'];
+const MODS = [...MODULES].sort((a, b) => PART_ORDER.indexOf(a.part) - PART_ORDER.indexOf(b.part));
 
 const KEY = 'meridian.academy.v1';
 type Progress = { lessons: Record<string, boolean>; quiz: Record<string, number> };
@@ -46,10 +49,11 @@ function CaseChart({ study }: { study: CaseStudy }) {
     const el = box.current!;
     const chart = createChart(el, {
       width: el.clientWidth, height: 320,
-      layout: { background: { color: 'transparent' }, textColor: '#80838b' },
-      grid: { vertLines: { color: 'rgba(20,20,24,.06)' }, horzLines: { color: 'rgba(20,20,24,.06)' } },
-      rightPriceScale: { borderColor: 'rgba(20,20,24,.12)' },
-      timeScale: { borderColor: 'rgba(20,20,24,.12)' },
+      layout: { background: { color: 'transparent' }, textColor: '#8a8c94' },
+      grid: { vertLines: { color: 'rgba(255,255,255,.05)' }, horzLines: { color: 'rgba(255,255,255,.05)' } },
+      rightPriceScale: { borderColor: 'rgba(255,255,255,.1)' },
+      timeScale: { borderColor: 'rgba(255,255,255,.1)' },
+      leftPriceScale: { visible: study.series.some((x) => x.axis === 'left'), borderColor: 'rgba(255,255,255,.1)' },
     });
     const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth }));
     ro.observe(el);
@@ -60,22 +64,39 @@ function CaseChart({ study }: { study: CaseStudy }) {
       let any = false;
       for (const s of study.series) {
         let pts: { time: number; value: number }[] = [];
+        let all: { time: number; value: number }[] = [];
         try {
           if (s.points) pts = s.points.map(([d, v]) => ({ time: toSec(d), value: v }));
           else {
             const r = await fetch(`/api/history?symbol=${s.symbol}&interval=1day`, { headers: { Accept: 'application/json' } });
             const d = await r.json();
-            pts = (d.candles ?? []).map((c: any) => ({ time: typeof c.time === 'number' ? c.time : toSec(String(c.time).slice(0, 10)), value: c.close })).filter((p: any) => p.time >= t0 && p.time <= t1);
+            all = (d.candles ?? []).map((c: any) => ({ time: typeof c.time === 'number' ? c.time : toSec(String(c.time).slice(0, 10)), value: c.close })).sort((a: any, b: any) => a.time - b.time);
+            pts = all.filter((p: any) => p.time >= t0 && p.time <= t1);
           }
         } catch {}
         pts.sort((a, b) => a.time - b.time);
         if (pts.length < 2) { out.push({ label: s.label, color: s.color, pct: null }); continue; }
         const base = pts[0].value;
-        const data = pts.map((p) => ({ time: p.time, value: (p.value / base) * 100 }));
+        const raw = s.raw || s.axis === 'left';
+        const data = pts.map((p) => ({ time: p.time, value: raw ? p.value : (p.value / base) * 100 }));
         if (!live) return;
-        const line = chart.addSeries(LineSeries, { color: s.color, lineWidth: 2, priceLineVisible: false, title: '' });
+        const line = chart.addSeries(LineSeries, { color: s.color, lineWidth: 2, priceLineVisible: false, title: '', ...(s.axis === 'left' ? { priceScaleId: 'left' } : {}) });
         line.setData(data);
-        out.push({ label: s.label, color: s.color, pct: data[data.length - 1].value - 100 });
+        if (s.ma && all.length > s.ma) {
+          const sma: { time: number; value: number }[] = [];
+          let sum = 0;
+          all.forEach((p, i) => { sum += p.value; if (i >= s.ma) sum -= all[i - s.ma].value; if (i >= s.ma - 1) sma.push({ time: p.time, value: sum / s.ma }); });
+          const maWin = sma.filter((p) => p.time >= t0 && p.time <= t1);
+          const ml = chart.addSeries(LineSeries, { color: '#f0c35a', lineWidth: 2, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, title: `MM ${s.ma}` });
+          ml.setData(maWin.map((p) => ({ time: p.time, value: raw ? p.value : (p.value / base) * 100 })));
+          if (s.markCross) {
+            const m = new Map(sma.map((p) => [p.time, p.value]));
+            const marks: any[] = []; let prev: boolean | null = null; let lastT = 0;
+            pts.forEach((p) => { const v = m.get(p.time); if (v == null) return; const above = p.value > v; if (prev != null && above !== prev && p.time - lastT > 86400 * 5) { marks.push({ time: p.time, position: above ? 'belowBar' : 'aboveBar', color: above ? '#2ebd85' : '#f6465d', shape: above ? 'arrowUp' : 'arrowDown', text: above ? 'Repasse au-dessus' : 'Casse la MM ' + s.ma }); lastT = p.time; } prev = above; });
+            try { createSeriesMarkers(line, marks); } catch {}
+          }
+        }
+        out.push({ label: s.label, color: s.color, pct: raw ? null : data[data.length - 1].value - 100 });
         any = true;
       }
       if (!live) return;
@@ -244,20 +265,20 @@ function QuizBlock({ mod, onScore, best }: { mod: Module; onScore: (n: number) =
 /* ---------------- page ---------------- */
 export default function Academy({ equity }: { equity: { t: number; v: number }[] }) {
   const [prog, setProg] = useState<Progress>(loadProgress);
-  const [modId, setModId] = useState(MODULES[0].id);
-  const [lessonId, setLessonId] = useState<string>(MODULES[0].lessons[0].id);
+  const [modId, setModId] = useState(MODS[0].id);
+  const [lessonId, setLessonId] = useState<string>(MODS[0].lessons[0].id);
   const topRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(prog)); } catch {} }, [prog]);
 
-  const mod = MODULES.find((m) => m.id === modId)!;
+  const mod = MODS.find((m) => m.id === modId)!;
   const lesson: Lesson | 'quiz' = lessonId === 'quiz' ? 'quiz' : mod.lessons.find((l) => l.id === lessonId) ?? mod.lessons[0];
   const doneCount = (m: Module) => m.lessons.filter((l) => prog.lessons[`${m.id}:${l.id}`]).length;
-  const totalLessons = MODULES.reduce((a, m) => a + m.lessons.length, 0);
-  const totalDone = MODULES.reduce((a, m) => a + doneCount(m), 0);
+  const totalLessons = MODS.reduce((a, m) => a + m.lessons.length, 0);
+  const totalDone = MODS.reduce((a, m) => a + doneCount(m), 0);
 
   const go = (m: string, l: string) => { setModId(m); setLessonId(l); setTimeout(() => topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); };
   const nextOf = () => {
-    if (lesson === 'quiz') { const i = MODULES.findIndex((m) => m.id === modId); const n = MODULES[i + 1]; return n ? () => go(n.id, n.lessons[0].id) : null; }
+    if (lesson === 'quiz') { const i = MODS.findIndex((m) => m.id === modId); const n = MODS[i + 1]; return n ? () => go(n.id, n.lessons[0].id) : null; }
     const i = mod.lessons.findIndex((l) => l.id === lesson.id);
     return i < mod.lessons.length - 1 ? () => go(mod.id, mod.lessons[i + 1].id) : () => go(mod.id, 'quiz');
   };
@@ -268,15 +289,16 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
       <header className="ac-head" ref={topRef}>
         <div>
           <h2>Académie</h2>
-          <p className="muted">Un cours complet, pas à pas : du carnet d’ordres au ratio de Sortino, avec des cas réels (2008, 2020, 2022). Contenu pédagogique, pas un conseil d’investissement.</p>
+          <p className="muted">Un cours en six parties : bourse et trading, analyse d’entreprise, macroéconomie, microéconomie, portefeuille, algorithmes. Avec des exemples réels sur graphique (1973, 1979, 2008, 2020, 2022). Contenu pédagogique, pas un conseil d’investissement.</p>
         </div>
         <div className="ac-total"><strong>{totalDone}</strong> / {totalLessons} leçons<div className="ac-bar"><i style={{ width: `${(totalDone / totalLessons) * 100}%` }} /></div></div>
       </header>
 
       <div className="ac-layout">
         <nav className="ac-nav">
-          {MODULES.map((m, k) => (
+          {MODS.map((m, k) => (
             <div key={m.id} className={`ac-mod ${m.id === modId ? 'on' : ''}`}>
+              {(k === 0 || MODS[k - 1].part !== m.part) && <div className="ac-part">{m.part}</div>}
               <button className="ac-modbtn" onClick={() => go(m.id, m.lessons[0].id)}>
                 <span className="ac-n">{k + 1}</span>
                 <span><b>{m.title}</b><small>{m.level} · {m.minutes} min · {doneCount(m)}/{m.lessons.length}{prog.quiz[m.id] != null ? ` · quiz ${prog.quiz[m.id]}/${m.quiz.length}` : ''}</small></span>
@@ -291,7 +313,7 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
               )}
             </div>
           ))}
-          <p className="muted ac-soon">D’autres modules arrivent : options avancées, obligations et psychologie du trader.</p>
+          <p className="muted ac-soon">À venir : obligations, options avancées, psychologie du trader.</p>
         </nav>
 
         <article className="ac-main">
@@ -299,7 +321,7 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
             <QuizBlock key={mod.id} mod={mod} best={prog.quiz[mod.id]} onScore={(n) => setProg((p) => ({ ...p, quiz: { ...p.quiz, [mod.id]: Math.max(p.quiz[mod.id] ?? 0, n) } }))} />
           ) : (
             <>
-              <p className="ac-crumb">Module {MODULES.indexOf(mod) + 1} · {mod.title}</p>
+              <p className="ac-crumb">Module {MODS.indexOf(mod) + 1} · {mod.title}</p>
               <h3>{lesson.title}</h3>
               {lesson.id === mod.lessons[0].id && <p className="ac-intro"><Rich text={mod.intro} /></p>}
               {lesson.body.map((p, i) => <p key={i}><Rich text={p} /></p>)}
@@ -314,6 +336,7 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
               {lesson.tool === 'payoff' && <Payoff />}
               {lesson.tool === 'valuation' && <Valuation />}
               {lesson.tool === 'trainer' && <PatternTrainer />}
+              {lesson.tool === 'earnings' && <Earnings />}
               {lesson.study && <CaseChart key={lesson.id} study={lesson.study} />}
               <div className="ac-actions">
                 <button className="lab-btn" onClick={markDone}>{prog.lessons[`${mod.id}:${lesson.id}`] ? 'Leçon suivante →' : 'J’ai compris · leçon suivante →'}</button>
