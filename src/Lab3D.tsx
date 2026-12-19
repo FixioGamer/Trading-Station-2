@@ -16,7 +16,6 @@ import {
 
 type SceneId = 'brain' | 'city' | 'risk' | 'time';
 const SCENES: { id: SceneId; label: string; sub: string }[] = [
-  { id: 'brain', label: 'Cerveau de Warren', sub: 'Ses conditions, ses stratégies, ses apprentissages' },
   { id: 'city', label: 'Market City', sub: 'Le marché en ville : hauteur = volume échangé' },
   { id: 'risk', label: 'Surface de risque', sub: 'Éventail Monte-Carlo de ton portefeuille' },
   { id: 'time', label: 'Machine à remonter le temps', sub: 'Rejouer 2020 ou 2022 en 3D' },
@@ -203,6 +202,7 @@ function BrainScene({ bot, low }: { bot: any; low: boolean }) {
       />
       <div className="lab-legend">
         <span><i style={{ background: '#5aa9ff' }} /> neurones = conditions de marché ({conditions})</span>
+        <span>Zones, de l'avant vers l'arrière : <b style={{ color: '#4aa3ff' }}>prix</b> · <b style={{ color: '#2fe0a5' }}>volume</b> · <b style={{ color: '#ffc857' }}>volatilité</b> · <b style={{ color: '#c084fc' }}>actualités</b> · <b style={{ color: '#ff6b9a' }}>macro</b> · <b style={{ color: '#7de3ff' }}>risque</b></span>
         <span><i style={{ background: '#ffd36e' }} /> noyaux dorés = stratégies en bibliothèque ({library})</span>
         <span><i style={{ background: '#2fbf94' }} /> satellites = positions ouvertes ({positions.length})</span>
       </div>
@@ -338,7 +338,7 @@ function RiskScene({ equity, bot, low }: { equity: { t: number; v: number }[]; b
           const Y = (v: number) => ((v - lo) / (hi - lo)) * 20;
           const X = (d: number) => (d / sim.days) * W - W / 2;
 
-          scene.add(Object.assign(new THREE.GridHelper(W + 10, 12, 0x1a2740, 0x101a2c), { position: new THREE.Vector3(0, 0, 0) }));
+          scene.add(new THREE.GridHelper(W + 10, 12, 0x1a2740, 0x101a2c));
 
           // ligne du capital de départ
           const baseLine = new THREE.Line(
@@ -544,7 +544,7 @@ function TimeScene({ low }: { low: boolean }) {
    PAGE
    ========================================================= */
 export default function Lab3D({ quotes, equity, onOpen }: { quotes: any; equity: any[]; onOpen: (s: string) => void }) {
-  const [scene, setScene] = useState<SceneId>('brain');
+  const [scene, setScene] = useState<SceneId>('city');
   const [low, setLow] = useState(() => {
     try {
       const saved = localStorage.getItem('meridian.lab.low');

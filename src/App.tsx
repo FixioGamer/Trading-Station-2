@@ -107,11 +107,19 @@ import { useIndices, formatLevel, type IndexQuote } from './useIndices';
 import RefChart from './refcharts';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
 import { Logo } from './logo';
+import WarrenChat from './WarrenChat';
+import Diagnostic, { installDiagnostics } from './Diagnostic';
+
+installDiagnostics();
 const Lab3D = lazy(() => import('./Lab3D'));
+const Academy = lazy(() => import('./Academy'));
+const StrategyLab = lazy(() => import('./StrategyLab'));
+const Briefing = lazy(() => import('./Briefing'));
+const ClassMode = lazy(() => import('./Classmode'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'etat';
+type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'academie' | 'strategies' | 'briefing' | 'classe' | 'etat';
 type AppSettings = Settings & { showInRanking?: boolean };
 
 type LbEntry = {
@@ -2457,6 +2465,7 @@ function App() {
 
   const navItems: { id: AppTab; label: string }[] = [
     { id: 'marches', label: 'Marchés' },
+    { id: 'briefing', label: 'Briefing' },
     { id: 'graphique', label: 'Graphique' },
     { id: 'portefeuille', label: 'Portefeuille' },
     { id: 'ordres', label: 'Ordres' },
@@ -2464,6 +2473,9 @@ function App() {
     { id: 'analyse', label: 'Analyse' },
     { id: 'alertes', label: 'Alertes' },
     { id: 'warren', label: 'Warren' },
+    { id: 'strategies', label: 'Stratégies' },
+    { id: 'academie', label: 'Académie' },
+    { id: 'classe', label: 'Classe' },
     { id: 'lab3d', label: 'Lab 3D' },
     ...(isAdmin ? [{ id: 'etat' as AppTab, label: 'État' }] : []),
   ];
@@ -4067,7 +4079,36 @@ function App() {
 
         {activeTab === 'alertes' && <AlertsPage quotes={quoteCache} alertsApi={alertsApi} onOpen={openChartOf} />}
 
-        {activeTab === 'warren' && <WarrenThinkPage onOpen={openChartOf} />}
+        {activeTab === 'warren' && (
+          <>
+            <WarrenChat quotes={quoteCache} />
+            <WarrenThinkPage onOpen={openChartOf} />
+          </>
+        )}
+
+        {activeTab === 'classe' && (
+          <Suspense fallback={<div className="lab-fallback">Chargement…</div>}>
+            <ClassMode />
+          </Suspense>
+        )}
+
+        {activeTab === 'briefing' && (
+          <Suspense fallback={<div className="lab-fallback">Préparation du briefing…</div>}>
+            <Briefing onOpen={openChartOf} />
+          </Suspense>
+        )}
+
+        {activeTab === 'strategies' && (
+          <Suspense fallback={<div className="lab-fallback">Chargement du constructeur…</div>}>
+            <StrategyLab />
+          </Suspense>
+        )}
+
+        {activeTab === 'academie' && (
+          <Suspense fallback={<div className="lab-fallback">Chargement de l’Académie…</div>}>
+            <Academy equity={equity} />
+          </Suspense>
+        )}
 
         {activeTab === 'lab3d' && (
           <Suspense fallback={<div className="lab-fallback">Chargement du Lab 3D…</div>}>
@@ -4079,6 +4120,7 @@ function App() {
       </main>
 
       <GuidedTour />
+      <Diagnostic tab={activeTab} />
       {toastStack}
     </div>
   );

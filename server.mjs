@@ -42,6 +42,8 @@ import { fileURLToPath } from 'node:url';
 import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
 import { registerCalendar } from './Calendar.mjs';
+import { registerArena } from './arena.mjs';
+import { registerClassroom } from './classroom.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
 import { startBot } from './Bot.mjs';
@@ -2402,6 +2404,22 @@ app.post('/api/position/:symbol/levels', auth, (req, res) => {
 
 registerExtras(app, { symbolSet: SYMBOL_SET, accounts, dirty, auth });
 registerCalendar(app, { symbolSet: SYMBOL_SET });
+// Arène des stratégies : isolée (une erreur ici ne touche jamais Warren ni les comptes).
+if (SPLIT !== 'bot') {
+  try {
+    registerArena(app, { auth, getPool: () => pool, loadHistory, normalizePseudo });
+  } catch (error) {
+    console.error('Arène désactivée :', error.message);
+  }
+}
+// Mode classe : isolé de la même façon.
+if (SPLIT !== 'bot') {
+  try {
+    registerClassroom(app, { auth, getPool: () => pool, accounts, normalizePseudo, totalEquity: (acc) => totalEquityOf(acc.portfolio, currentFx()) });
+  } catch (error) {
+    console.error('Mode classe désactivé :', error.message);
+  }
+}
 registerIndices(app);
 registerFinancials(app, { symbolSet: SYMBOL_SET });
 

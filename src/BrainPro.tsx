@@ -95,7 +95,7 @@ export function buildBrain3D(ctx: any, params: { conditions: number; library: nu
   const lg = new THREE.BufferGeometry();
   lg.setAttribute('position', new THREE.Float32BufferAttribute(lv, 3));
   lg.setAttribute('color', new THREE.Float32BufferAttribute(lc, 3));
-  root.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false })));
+  root.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false })));
 
   // ---- noyaux dorés : stratégies de la bibliothèque, au cœur du cerveau ----
   const H = Math.max(0, Math.min(60, Math.round(params.library)));
@@ -135,6 +135,18 @@ export function buildBrain3D(ctx: any, params: { conditions: number; library: nu
     const grp = new THREE.Group(); grp.add(pt, sp); sp.position.y = 1.1;
     scene.add(grp);
     sats.push({ grp, a: (i / 10) * Math.PI * 2, r: 19 + (i % 3) * 2.2, sp: 0.12 + (i % 4) * 0.03, y: (i % 5 - 2) * 2.4 });
+  });
+
+  // ---- étiquettes des six zones : pour que le cerveau soit lisible ----
+  const NAMES = ['Prix', 'Volume', 'Volatilité', 'Actualités', 'Macro', 'Risque'];
+  NAMES.forEach((nm, k) => {
+    const z = ((k + 0.5) / 6 * 2 - 1) * 12.5;
+    const cv = document.createElement('canvas'); cv.width = 384; cv.height = 96;
+    const g = cv.getContext('2d')!; g.font = '700 46px system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#' + ZONES[k].toString(16).padStart(6, '0'); g.fillText(nm, 192, 48);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false, depthTest: false }));
+    sp.scale.set(6, 1.5, 1); sp.position.set(0, 13.5, z);
+    root.add(sp);
   });
 
   // ---- poussière d'étoiles autour ----

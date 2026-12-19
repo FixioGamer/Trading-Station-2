@@ -114,6 +114,9 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   const progRef = useRef(0); // progression réelle (0 à 100), alimentée par le vrai chargement
   const [label, setLabel] = useState('Réveil du serveur');
   const [slow, setSlow] = useState(false);
+  const earthRef = useRef<HTMLDivElement>(null);
+  const earthOn = useRef(false);
+  const [earth, setEarth] = useState(false);
 
   const reduced =
     typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -190,6 +193,26 @@ export default function Intro({ onDone }: { onDone: () => void }) {
       window.clearInterval(creep);
       window.clearTimeout(cap);
     };
+  }, [reduced]);
+
+  /* Vraie Terre 3D (textures NASA) : chargée en arrière-plan. Si elle échoue, le globe en points reste. */
+  useEffect(() => {
+    if (reduced) return;
+    let dead = false;
+    let dispose: (() => void) | undefined;
+    (async () => {
+      try {
+        const mod = await import('./EarthIntro');
+        if (dead || !earthRef.current) return;
+        dispose = await mod.mountEarth(earthRef.current, CITIES, ROUTES, (k: number) => setCity(CITIES[k]));
+        if (dead) { dispose?.(); dispose = undefined; return; }
+        earthOn.current = true;
+        setEarth(true);
+      } catch {
+        // on garde le globe en points
+      }
+    })();
+    return () => { dead = true; earthOn.current = false; dispose?.(); };
   }, [reduced]);
 
   useEffect(() => {
@@ -553,7 +576,7 @@ export default function Intro({ onDone }: { onDone: () => void }) {
             best = i;
           }
         });
-        setCity((prev) => (prev === CITIES[best] ? prev : CITIES[best]));
+        if (!earthOn.current) setCity((prev) => (prev === CITIES[best] ? prev : CITIES[best]));
       }
 
       const p = Math.min(100, Math.round(progRef.current));
@@ -579,7 +602,8 @@ export default function Intro({ onDone }: { onDone: () => void }) {
       aria-label="Chargement de Meridian"
     >
       <style>{INTRO_CSS}</style>
-      <canvas ref={canvasRef} className="gx-canvas" />
+      <canvas ref={canvasRef} className="gx-canvas" style={{ opacity: earth ? 0 : 1, transition: 'opacity .8s' }} />
+      <div ref={earthRef} className="gx-earth" style={{ opacity: earth ? 1 : 0, transition: 'opacity 1.2s' }} />
 
       <div className="gx-top">
         <span className="gx-mark">
@@ -621,6 +645,8 @@ const INTRO_CSS = `
 .gx-intro{position:fixed;inset:0;z-index:1000;background:#070706;color:#e6e1d6;font-family:Inter,-apple-system,'Segoe UI',system-ui,sans-serif;cursor:pointer;transition:opacity .6s ease,transform .6s ease}
 .gx-intro.leaving{opacity:0;transform:scale(1.04);pointer-events:none}
 .gx-canvas{position:absolute;inset:0;display:block}
+.gx-earth{position:absolute;inset:0;pointer-events:none}
+.gx-earth::after{content:'';position:absolute;inset:0;background:linear-gradient(to top,rgba(7,7,6,.92) 0%,rgba(7,7,6,.55) 26%,transparent 52%);pointer-events:none}
 .gx-top{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:22px 32px;animation:gxFade .8s .2s both}
 .gx-mark{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em;color:#fff}
 .gx-skip{font-size:12px;color:#8c877b;border:1px solid #3a3832;border-radius:4px;padding:5px 10px}
