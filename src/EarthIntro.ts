@@ -191,11 +191,46 @@ export async function mountEarth(
   scene.add(atmos);
   atmos.position.copy(root.position);
 
-  // ---- étoiles ----
-  const SN = 1800, sp = new Float32Array(SN * 3);
-  for (let i = 0; i < SN; i++) { const r = 30 + Math.random() * 40, a = Math.random() * Math.PI * 2, b = Math.acos(1 - 2 * Math.random()); sp.set([r * Math.sin(b) * Math.cos(a), r * Math.cos(b), r * Math.sin(b) * Math.sin(a)], i * 3); }
-  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
-  scene.add(new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xcfd8ff, size: 0.09, sizeAttenuation: true, transparent: true, opacity: 0.8, depthWrite: false })));
+  // ---- espace : étoiles colorées qui scintillent + voie lactée + étoiles filantes ----
+  const starMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uT: { value: 0 }, uPx: { value: renderer.getPixelRatio() } },
+    vertexShader: `attribute float aS; attribute float aP; attribute vec3 aC; varying vec3 vC; varying float vA; uniform float uT; uniform float uPx;
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv;
+        float tw=0.72+0.28*sin(uT*(0.7+aP*2.2)+aP*40.); vC=aC; vA=tw; gl_PointSize=aS*uPx*(60./-mv.z)*(0.85+0.3*tw); }`,
+    fragmentShader: `varying vec3 vC; varying float vA; void main(){ vec2 q=gl_PointCoord-.5; float d=length(q); float core=smoothstep(.5,0.,d); float g=pow(core,2.6); gl_FragColor=vec4(vC*(g*1.5+core*0.2)*vA,g*vA+core*0.15); }`,
+  });
+  const mkStars = (n: number, rmin: number, rmax: number, pick: (i: number) => { v: THREE.Vector3; c: THREE.Color; s: number }) => {
+    const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), sz = new Float32Array(n), ph = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const o = pick(i); const r = rmin + Math.random() * (rmax - rmin); pos.set([o.v.x * r, o.v.y * r, o.v.z * r], i * 3); col.set([o.c.r, o.c.g, o.c.b], i * 3); sz[i] = o.s; ph[i] = Math.random(); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aC', new THREE.BufferAttribute(col, 3)); g.setAttribute('aS', new THREE.BufferAttribute(sz, 1)); g.setAttribute('aP', new THREE.BufferAttribute(ph, 1));
+    const pts = new THREE.Points(g, starMat); pts.frustumCulled = false; scene.add(pts); return pts;
+  };
+  const randDir = () => { const a = Math.random() * Math.PI * 2, b = Math.acos(1 - 2 * Math.random()); return new THREE.Vector3(Math.sin(b) * Math.cos(a), Math.cos(b), Math.sin(b) * Math.sin(a)); };
+  const starTints = [0x9bb0ff, 0xcad7ff, 0xf8f7ff, 0xfff4e8, 0xffd9a8, 0xffb98a];
+  const starsA = mkStars(5200, 40, 75, () => ({ v: randDir(), c: new THREE.Color(starTints[Math.floor(Math.random() ** 1.4 * starTints.length)]), s: Math.random() < 0.04 ? 3.2 + Math.random() * 2.4 : 0.9 + Math.random() * 1.5 }));
+  // voie lactée : bande dense inclinée, teintes bleu-violet et or
+  const mwN = new THREE.Vector3(0.35, 0.82, -0.45).normalize();
+  const mwU = new THREE.Vector3().crossVectors(mwN, new THREE.Vector3(0, 0, 1)).normalize(), mwV = new THREE.Vector3().crossVectors(mwN, mwU);
+  const milky = mkStars(7000, 55, 80, () => {
+    const a = Math.random() * Math.PI * 2, g = (Math.random() + Math.random() + Math.random() - 1.5) * 0.22;
+    const v = mwU.clone().multiplyScalar(Math.cos(a)).add(mwV.clone().multiplyScalar(Math.sin(a))).add(mwN.clone().multiplyScalar(g)).normalize();
+    const warm = Math.random() < 0.35; const c = new THREE.Color(warm ? 0xffc79a : Math.random() < 0.5 ? 0x7f8dff : 0xb59bff).multiplyScalar(0.38 + Math.random() * 0.3);
+    return { v, c, s: 0.7 + Math.random() * 1.6 };
+  });
+  // nébuleuses : grands halos diffus derrière la planète
+  const nebTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); const gr = x.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+  const nebs = [[0x3a2a8c, -22, 12, -60, 38], [0x0f4c81, 26, -8, -65, 44], [0x7a2a6a, 8, 22, -70, 30], [0x143a63, -30, -18, -62, 34]].map(([col, x, y, z, sc]: any) => {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: nebTex, color: col, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }));
+    sp.position.set(x, y, z); sp.scale.setScalar(sc); scene.add(sp); return sp;
+  });
+  // étoiles filantes
+  const shoot = Array.from({ length: 3 }, () => {
+    const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]);
+    const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xdfeaff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    l.frustumCulled = false; scene.add(l); return { l, t: -Math.random() * 8, d: new THREE.Vector3(), p: new THREE.Vector3() };
+  });
 
   // ---- places financières + arcs ----
   const cv = cities.map((c) => ll2v(c.ll[0], c.ll[1], 1.004));
@@ -205,19 +240,33 @@ export async function mountEarth(
     const m = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.019, 32), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
     m.position.copy(p.clone().multiplyScalar(1.001)); m.lookAt(p.clone().multiplyScalar(2)); root.add(m); return m;
   });
-  const arcs = routes.map(([a, b]) => {
+  const PAL = [0xffc857, 0x4cc9f0, 0xf72585, 0x72efdd, 0xb388ff, 0xff9f43];
+  const TRAIL = 14;
+  const arcs = routes.map(([a, b], idx) => {
     const p0 = cv[a].clone().normalize(), p1 = cv[b].clone().normalize();
     const ang = p0.angleTo(p1);
-    const mid = p0.clone().add(p1).normalize().multiplyScalar(1 + 0.28 * ang);
+    const mid = p0.clone().add(p1).normalize().multiplyScalar(1 + 0.30 * ang);
     const curve = new THREE.QuadraticBezierCurve3(p0.clone().multiplyScalar(1.004), mid, p1.clone().multiplyScalar(1.004));
-    const pts = curve.getPoints(64);
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xe6c07a, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
-    root.add(line);
-    return { curve, t: Math.random(), sp: 0.12 + Math.random() * 0.12 };
+    const col = new THREE.Color(PAL[idx % PAL.length]);
+    const pts = curve.getPoints(96);
+    const cols = new Float32Array(pts.length * 3);
+    pts.forEach((_, i) => { const f = Math.sin((i / (pts.length - 1)) * Math.PI); const k = 0.12 + 0.55 * f; cols.set([col.r * k, col.g * k, col.b * k], i * 3); });
+    const g = new THREE.BufferGeometry().setFromPoints(pts); g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    root.add(new THREE.Line(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })));
+    return { curve, t: Math.random(), sp: 0.10 + Math.random() * 0.12, col };
   });
-  const pulseGeo = new THREE.BufferGeometry(); pulseGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(arcs.length * 3), 3));
-  const pulses = new THREE.Points(pulseGeo, new THREE.PointsMaterial({ color: 0xfff1c9, size: 0.03, sizeAttenuation: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  // comètes : une tête brillante suivie d'une traînée qui s'estompe
+  const NP = arcs.length * TRAIL;
+  const pulseGeo = new THREE.BufferGeometry();
+  pulseGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NP * 3), 3));
+  const pcol = new Float32Array(NP * 3);
+  arcs.forEach((a, i) => { for (let j = 0; j < TRAIL; j++) { const f = Math.pow(1 - j / TRAIL, 1.8); pcol.set([Math.min(1, a.col.r * 0.6 + 0.5) * f, Math.min(1, a.col.g * 0.6 + 0.5) * f, Math.min(1, a.col.b * 0.6 + 0.5) * f], (i * TRAIL + j) * 3); } });
+  pulseGeo.setAttribute('color', new THREE.BufferAttribute(pcol, 3));
+  const pulses = new THREE.Points(pulseGeo, new THREE.PointsMaterial({ vertexColors: true, size: 0.034, sizeAttenuation: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  pulses.frustumCulled = false;
   root.add(pulses);
+  // teinte des villes selon leur première route
+  marks.forEach((m, i) => { const r = routes.findIndex(([x, y]) => x === i || y === i); if (r >= 0) { m.material.color.setHex(PAL[r % PAL.length]); halos[i].material.color.setHex(PAL[r % PAL.length]); } });
 
   // ---- halo lumineux ----
   let composer: any = null;
@@ -256,8 +305,20 @@ export async function mountEarth(
     // pulsations
     halos.forEach((m, i) => { const s = 1 + ((t * 0.9 + i * 0.37) % 1) * 2.2; m.scale.setScalar(s); m.material.opacity = 0.8 * (1 - ((t * 0.9 + i * 0.37) % 1)); });
     const arr = pulseGeo.attributes.position.array as Float32Array;
-    arcs.forEach((a, i) => { a.t = (a.t + dt * a.sp) % 1; a.curve.getPoint(a.t, tmp); arr[i * 3] = tmp.x; arr[i * 3 + 1] = tmp.y; arr[i * 3 + 2] = tmp.z; });
+    arcs.forEach((a, i) => { a.t = (a.t + dt * a.sp) % 1; for (let j = 0; j < TRAIL; j++) { const tt = (a.t - j * 0.006 + 1) % 1; a.curve.getPoint(tt, tmp); const o = (i * TRAIL + j) * 3; arr[o] = tmp.x; arr[o + 1] = tmp.y; arr[o + 2] = tmp.z; } });
     pulseGeo.attributes.position.needsUpdate = true;
+    starMat.uniforms.uT.value = t;
+    starsA.rotation.y = t * 0.002; milky.rotation.y = t * 0.0015;
+    shoot.forEach((s) => {
+      s.t += dt;
+      if (s.t < 0) { s.l.material.opacity = 0; return; }
+      if (s.t === dt || s.d.lengthSq() === 0 || s.t > 1.1) {
+        if (s.t > 1.1 || s.d.lengthSq() === 0) { s.t = -(3 + Math.random() * 7); s.d.set((Math.random() - 0.5) * 2, -0.3 - Math.random() * 0.4, 0).normalize().multiplyScalar(26); s.p.set((Math.random() - 0.5) * 40, 6 + Math.random() * 12, -45 - Math.random() * 15); s.l.material.opacity = 0; return; }
+      }
+      const k = s.t / 1.1, hd = s.p.clone().addScaledVector(s.d, k), tl = hd.clone().addScaledVector(s.d, -0.18);
+      const pos = s.l.geometry.attributes.position; pos.setXYZ(0, hd.x, hd.y, hd.z); pos.setXYZ(1, tl.x, tl.y, tl.z); pos.needsUpdate = true;
+      s.l.material.opacity = Math.sin(Math.min(1, k) * Math.PI) * 0.9;
+    });
     if (now - lastCity > 650) {
       lastCity = now;
       let best = 0, bz = -9;
