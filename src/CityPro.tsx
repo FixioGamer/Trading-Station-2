@@ -181,7 +181,9 @@ export function buildCity(ctx: any, setTip: (t: any) => void, city: any, volBySy
         void main(){ float t=clamp(vD.y*1.4,0.,1.); vec3 c=mix(uHor,uTop,pow(t,0.6));
           float s=pow(max(dot(normalize(vD),uSun),0.),600.)*uDay*3.; c+=vec3(1.,.92,.7)*s;
           vec3 q=floor(vD*160.); float st=step(0.9975,h(q))*(1.-uDay)*step(0.05,vD.y); c+=vec3(st);
-          gl_FragColor=vec4(c,1.); #include <colorspace_fragment> }`,
+          gl_FragColor=vec4(c,1.);
+#include <colorspace_fragment>
+ }`,
     }),
   );
   scene.add(dome);

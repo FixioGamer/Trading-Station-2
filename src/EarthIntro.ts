@@ -103,7 +103,9 @@ export async function mountEarth(
         float tw=smoothstep(-0.12,0.1,ndl)*(1.-smoothstep(0.1,0.35,ndl)); col+=vec3(1.,.45,.2)*tw*0.22;
         float fr=pow(1.-max(dot(n,v),0.),3.);
         col+=vec3(.25,.5,1.)*fr*0.55*(0.35+0.65*k);
-        gl_FragColor=vec4(col,1.); #include <colorspace_fragment>
+        gl_FragColor=vec4(col,1.);
+#include <colorspace_fragment>
+
       }`,
   });
   const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), earthMat);
@@ -120,7 +122,9 @@ export async function mountEarth(
         vertexShader: 'varying vec2 vUv; varying vec3 vN; void main(){ vUv=uv; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
         fragmentShader: `uniform sampler2D uC; uniform vec3 uSun; varying vec2 vUv; varying vec3 vN;
           void main(){ vec4 c=texture2D(uC,vUv); float a=max(c.a,c.r)*0.85; float l=smoothstep(-0.1,0.3,dot(normalize(vN),uSun)); a*=0.15+0.85*l;
-            gl_FragColor=vec4(vec3(1.)*(0.12+0.9*l),a); #include <colorspace_fragment> }`,
+            gl_FragColor=vec4(vec3(1.)*(0.12+0.9*l),a);
+#include <colorspace_fragment>
+ }`,
       }),
     );
     root.add(cloudMesh);
@@ -135,7 +139,9 @@ export async function mountEarth(
       vertexShader: 'varying vec3 vN; varying vec3 vW; void main(){ vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }',
       fragmentShader: `uniform vec3 uSun; varying vec3 vN; varying vec3 vW;
         void main(){ vec3 v=normalize(cameraPosition-vW); float d=clamp(abs(dot(vN,v))/0.42,0.,1.); float i=pow(d,1.8)*1.15; float l=0.35+0.65*smoothstep(-0.4,0.5,dot(vN,uSun));
-          gl_FragColor=vec4(vec3(.25,.55,1.)*i*l,i*l); #include <colorspace_fragment> }`,
+          gl_FragColor=vec4(vec3(.25,.55,1.)*i*l,i*l);
+#include <colorspace_fragment>
+ }`,
     }),
   );
   scene.add(atmos);
