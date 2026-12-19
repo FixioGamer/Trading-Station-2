@@ -16,7 +16,7 @@ export type Lesson = {
   title: string;
   body: string[];
   key?: string[];
-  tool?: 'sizer' | 'expectancy' | 'perf' | 'rr';
+  tool?: 'sizer' | 'expectancy' | 'perf' | 'rr' | 'compound' | 'recovery' | 'payoff' | 'valuation' | 'trainer';
   study?: CaseStudy;
 };
 export type Quiz = { q: string; options: string[]; answer: number; why: string };
@@ -156,6 +156,16 @@ export const MODULES: Module[] = [
           'Les journées de **résultats trimestriels**, d’annonces de la banque centrale ou de grosses nouvelles produisent des volumes anormaux. Savoir à l’avance quand elles tombent (calendrier de Meridian) évite d’être pris au piège.',
         ],
       },
+      {
+        id: 'entrainement',
+        title: 'Entraîne ton œil : reconnaître le régime du marché',
+        body: [
+          'Savoir dire en quelques secondes si un marché est **haussier, baissier, en range ou très volatil** est la compétence de base d’un trader : on ne joue pas la même stratégie dans chaque situation (suivre la tendance en tendance, acheter bas et vendre haut dans un range, réduire la taille quand la volatilité explose).',
+          'L’outil ci-dessous génère des graphiques aléatoires. Réponds, lis l’explication, recommence : dix graphiques valent mieux qu’une page de théorie.',
+        ],
+        key: ['Tendance = sommets/creux de plus en plus hauts (ou bas)', 'Range = oscillation entre plancher et plafond', 'Régime différent = stratégie différente'],
+        tool: 'trainer',
+      },
     ],
     quiz: [
       { q: 'Quelle suite décrit une tendance haussière ?', options: ['Sommets plus hauts et creux plus bas', 'Sommets plus bas et creux plus bas', 'Sommets plus hauts et creux plus hauts', 'Des mèches très longues'], answer: 2, why: 'Une tendance haussière est une suite de sommets et de creux de plus en plus hauts.' },
@@ -286,6 +296,16 @@ export const MODULES: Module[] = [
           'Règle pratique : plafonne le risque **cumulé** (toutes positions ouvertes) à 4–6 % du capital, et limite l’exposition à un seul secteur.',
         ],
         key: ['Drawdown : creux vs. sommet du capital.', 'Dans une crise, tout est corrélé.'],
+      },
+      {
+        id: 'recup',
+        title: 'Pourquoi les grosses pertes sont si difficiles à rattraper',
+        body: [
+          'Une perte de 10 % se rattrape avec un gain de 11,1 %. Une perte de 50 % exige un gain de **100 %**. Une perte de 90 % exige +900 %. L’asymétrie est mathématique : après une perte, tu repars d’une base plus petite.',
+          'C’est la raison pour laquelle les professionnels fixent d’abord une perte maximale acceptable, avant de chercher le gain. Un gestionnaire qui perd 20 % une année doit gagner 25 % l’année suivante juste pour revenir à zéro.',
+        ],
+        key: ['Gain nécessaire = 1 ÷ (1 − perte) − 1', '−50 % demande +100 %', 'Protéger le capital passe avant de le faire croître'],
+        tool: 'recovery',
       },
       {
         id: 'psy',
@@ -542,6 +562,16 @@ export const MODULES: Module[] = [
         ],
         key: ['Beat/miss = écart au consensus', 'La guidance pèse autant que le résultat', 'Risque de gap : réduire la taille'],
       },
+      {
+        id: 'scenario',
+        title: 'Construire un scénario de valorisation',
+        body: [
+          'Une valorisation simple : estime le bénéfice par action dans 5 ans (BPA actuel × croissance), applique un PER raisonnable pour ce type d’entreprise, et tu obtiens un prix théorique. Compare-le au prix actuel : le rendement annuel implicite te dit ce que le marché te « paie » pour prendre le risque.',
+          'La leçon principale : le résultat dépend de **hypothèses** (croissance, PER futur). Fais varier chacune : si l’investissement n’est rentable que dans un seul scénario optimiste, la marge de sécurité est mince. C’est la logique de la « marge de sécurité » de l’investissement de valeur.',
+        ],
+        key: ['Prix théorique = BPA futur × PER raisonnable', 'Teste plusieurs scénarios', 'Marge de sécurité = ne pas dépendre d’un seul scénario'],
+        tool: 'valuation',
+      },
     ],
     quiz: [
       { q: 'Une action cote 60 $ et le bénéfice par action annuel est de 3 $. Quel est le PER ?', options: ['5', '20', '180', '0,05'], answer: 1, why: 'PER = 60 ÷ 3 = 20.' },
@@ -578,12 +608,150 @@ export const MODULES: Module[] = [
         ],
         key: ['Le temps (theta) joue contre l’acheteur', 'Volatility crush après les résultats', 'Vente non couverte = risque illimité'],
       },
+      {
+        id: 'payoff',
+        title: 'Lire un diagramme de gain et de perte',
+        body: [
+          'Le **diagramme de payoff** montre ton résultat à l’échéance selon le cours du sous-jacent. Pour un call acheté : une perte plate égale à la prime sous le strike, puis un gain qui augmente au-dessus du point mort. Pour un call vendu, c’est l’inverse : le gain est plafonné à la prime et la perte grandit avec la hausse.',
+          'Joue avec le simulateur : change le type, l’achat ou la vente, le strike et la prime. Observe où se situe le point mort et si la perte maximale est limitée ou non.',
+        ],
+        key: ['Achat d’option : perte limitée à la prime', 'Vente nue : gain plafonné, perte potentiellement énorme', 'Le point mort inclut toujours la prime'],
+        tool: 'payoff',
+      },
     ],
     quiz: [
       { q: 'Un call strike 50 acheté 2 $. À l’échéance l’action vaut 49 $. Résultat ?', options: ['Gain de 1 $', 'Perte de la prime de 2 $ par action', 'Perte illimitée', 'Gain de 49 $'], answer: 1, why: 'Sous le strike, le call expire sans valeur : l’acheteur perd la prime.' },
       { q: 'Quel est le point mort d’un call strike 100 acheté 3 $ ?', options: ['97 $', '100 $', '103 $', '300 $'], answer: 2, why: 'Strike + prime = 103 $ (hors frais).' },
       { q: 'Que fait le temps à la valeur d’une option achetée, toutes choses égales ?', options: ['Elle augmente', 'Elle diminue (theta)', 'Elle ne change pas', 'Elle double'], answer: 1, why: 'La valeur temps s’érode jusqu’à l’échéance.' },
       { q: 'Pourquoi peut-on perdre en ayant raison sur la direction après des résultats ?', options: ['Interdit par la loi', 'La volatilité implicite s’effondre après l’annonce', 'Les options sont gratuites', 'Le strike change'], answer: 1, why: 'Le « volatility crush » réduit la prime même si le cours bouge dans le bon sens.' },
+    ],
+  },
+  /* ================================================================= 9 */
+  {
+    id: 'portefeuille',
+    title: 'Construire un portefeuille : diversification, ETF et durée',
+    level: 'Débutant',
+    minutes: 55,
+    intro: 'Comment répartir son argent, pourquoi un ETF suffit souvent, et ce que le temps change vraiment (intérêts composés).',
+    lessons: [
+      {
+        id: 'diversifier',
+        title: 'Ne pas mettre tous ses œufs dans le même panier',
+        body: [
+          'La **diversification** consiste à répartir son capital sur des actifs qui ne réagissent pas tous de la même façon : plusieurs entreprises, plusieurs secteurs, plusieurs régions, plusieurs types d’actifs (actions, obligations, or). Le but n’est pas de gagner plus, c’est de **réduire le risque sans réduire proportionnellement le rendement attendu**.',
+          'Le risque d’une seule entreprise (faillite, scandale, produit raté) est un risque **spécifique** : il peut être presque éliminé en détenant une trentaine de valeurs bien réparties. Le risque du marché entier (récession, krach) est un risque **systématique** : la diversification ne l’enlève pas, seule la répartition entre actions, obligations et liquidités l’atténue.',
+          'Attention à la fausse diversification : dix valeurs technologiques américaines forment presque un seul pari. Regarde la **corrélation** : deux actifs qui montent et baissent ensemble ne se protègent pas.',
+        ],
+        key: ['Diversifier réduit le risque spécifique', 'Le risque de marché reste', 'Dix actions du même secteur ≠ diversification'],
+      },
+      {
+        id: 'etf',
+        title: 'ETF et fonds indiciels',
+        body: [
+          'Un **ETF** (Exchange Traded Fund) est un panier d’actions négocié en bourse comme une action. Un ETF sur le S&P 500 (par exemple SPY dans Meridian) te donne en un seul achat une part des 500 plus grandes entreprises américaines. Les frais annuels sont faibles (souvent 0,03 % à 0,5 %) comparés à ceux d’un fonds géré activement (1 à 2 %).',
+          'Une étude réaliste : sur de longues périodes, une majorité de fonds gérés activement font moins bien que leur indice une fois les frais déduits. C’est pourquoi beaucoup de particuliers investissent simplement via des ETF diversifiés et régulièrement.',
+          'Meridian est un **simulateur** : tu peux tester ces idées avec SPY, QQQ, TLT (obligations) ou GLD (or) sans argent réel.',
+        ],
+        key: ['ETF = panier d’actions en un achat', 'Les frais s’accumulent sur des décennies', 'Tester en simulation avant de décider'],
+      },
+      {
+        id: 'compose',
+        title: 'Le temps et les intérêts composés',
+        body: [
+          'Les **intérêts composés** signifient que les gains génèrent à leur tour des gains. 1 000 € à 7 % par an deviennent environ 3 870 € après 20 ans sans rien ajouter, et bien plus avec des versements mensuels. Le temps compte plus que la taille du capital de départ : commencer dix ans plus tôt pèse davantage que doubler le versement.',
+          'Le même mécanisme joue contre toi avec les frais : 1,5 % de frais par an sur 30 ans retire environ un tiers du capital final comparé à des frais de 0,2 %. Teste-le avec le simulateur en changeant le rendement de 7 % à 5,5 %.',
+          'Rappel d’honnêteté : 7 % par an est une hypothèse de long terme, jamais une garantie. Certaines décennies ont rapporté beaucoup moins.',
+        ],
+        key: ['Le temps est le levier le plus puissant', 'Les frais composent aussi, contre toi', 'Un rendement moyen n’est pas une promesse'],
+        tool: 'compound',
+      },
+    ],
+    quiz: [
+      { q: 'Quel type de risque la diversification réduit-elle le mieux ?', options: ['Le risque d’un krach général', 'Le risque propre à une entreprise', 'L’inflation', 'Les frais de courtage'], answer: 1, why: 'Le risque spécifique disparaît presque avec un portefeuille bien réparti ; le risque de marché reste.' },
+      { q: 'Dix actions technologiques américaines forment…', options: ['Une diversification parfaite', 'Un portefeuille peu diversifié, car elles sont très corrélées', 'Un portefeuille sans risque', 'Un ETF'], answer: 1, why: 'Elles réagissent aux mêmes facteurs : la corrélation est élevée.' },
+      { q: 'Qu’est-ce qu’un ETF ?', options: ['Une dette d’État', 'Un panier de titres négocié en bourse', 'Un compte bancaire', 'Un produit garanti'], answer: 1, why: 'Un ETF réplique un indice ou un panier et s’échange comme une action.' },
+      { q: 'Pourquoi les frais annuels d’un fonds comptent-ils beaucoup sur 30 ans ?', options: ['Ils sont fixes', 'Ils se composent et réduisent le capital final', 'Ils sont remboursés', 'Ils sont déductibles de tout'], answer: 1, why: 'Chaque année de frais réduit la base sur laquelle les intérêts composés s’appliquent.' },
+    ],
+  },
+  /* ================================================================= 10 */
+  {
+    id: 'micro',
+    title: 'Micro-économie : offre, demande et entreprises',
+    level: 'Intermédiaire',
+    minutes: 50,
+    intro: 'Comment se forment les prix, pourquoi certaines entreprises dominent leur marché, et comment lire un secteur.',
+    lessons: [
+      {
+        id: 'offredemande',
+        title: 'Offre, demande, élasticité',
+        body: [
+          'Quand le prix d’un bien monte, les acheteurs en veulent moins (**demande**) et les producteurs en proposent plus (**offre**). Le prix d’équilibre est celui où les deux se croisent. Un choc (une mauvaise récolte, un nouveau téléphone) déplace l’une des courbes et change le prix.',
+          'L’**élasticité** mesure la sensibilité de la demande au prix. Une demande inélastique (essence, médicaments) baisse peu quand le prix monte : l’entreprise peut augmenter ses tarifs sans perdre beaucoup de clients. Une demande élastique (vêtements de mode, voyages) réagit fortement.',
+          'En bourse, une entreprise capable d’augmenter ses prix sans perdre de clients (**pouvoir de fixation des prix**) protège ses marges quand l’inflation monte. C’est un critère de qualité recherché.',
+        ],
+        key: ['Prix d’équilibre = croisement offre/demande', 'Demande inélastique = pouvoir de prix', 'Pouvoir de prix = marges protégées en cas d’inflation'],
+      },
+      {
+        id: 'concurrence',
+        title: 'Concurrence, avantage durable et secteurs',
+        body: [
+          'Dans un marché très concurrentiel, les marges tendent vers zéro : tout profit attire de nouveaux entrants. Une entreprise qui conserve des marges élevées pendant des années possède un **avantage concurrentiel durable** (un « fossé » ou *moat*) : une marque, un effet de réseau, des coûts plus bas par l’échelle, des brevets, ou des coûts de changement pour les clients.',
+          'Les secteurs diffèrent : les logiciels ont peu de coûts variables et de fortes marges ; la distribution a de faibles marges et des volumes énormes ; les banques dépendent de la courbe des taux (voir Macro). Compare une entreprise à ses concurrents directs, jamais à tout le marché.',
+          'Regarde le **secteur** de chaque action dans Meridian (onglet Briefing : tuiles de secteurs) pour voir quels secteurs mènent ou reculent et pourquoi : taux, matières premières, consommation.',
+        ],
+        key: ['Marges durablement élevées = avantage concurrentiel', 'Comparer dans le même secteur', 'Chaque secteur a ses moteurs propres'],
+      },
+    ],
+    quiz: [
+      { q: 'Que signifie une demande inélastique ?', options: ['Elle disparaît', 'Elle baisse peu quand le prix monte', 'Elle double quand le prix monte', 'Elle est interdite'], answer: 1, why: 'Les acheteurs restent même si le prix monte (produits de nécessité).' },
+      { q: 'Un « moat » désigne…', options: ['Un type d’ordre', 'Un avantage concurrentiel durable', 'Une dette', 'Un indice'], answer: 1, why: 'Marque, réseau, coûts bas ou brevets protègent les marges.' },
+      { q: 'Pourquoi le pouvoir de fixation des prix est-il précieux en période d’inflation ?', options: ['Il supprime les impôts', 'L’entreprise peut répercuter la hausse des coûts sans perdre de clients', 'Il baisse les taux', 'Il augmente le nombre d’actions'], answer: 1, why: 'Elle protège ses marges quand ses coûts augmentent.' },
+    ],
+  },
+  /* ================================================================= 11 */
+  {
+    id: 'algo',
+    title: 'Trading algorithmique : tester une idée sans se tromper',
+    level: 'Avancé',
+    minutes: 60,
+    intro: 'Comment transformer une idée en règles, la tester honnêtement et repérer les pièges (surapprentissage, biais). Pratique directe avec le constructeur de stratégies de Meridian.',
+    lessons: [
+      {
+        id: 'regles',
+        title: 'Une stratégie, ce sont des règles sans ambiguïté',
+        body: [
+          'Une stratégie algorithmique tient en quatre éléments : **quand entrer**, **quand sortir**, **combien risquer** et **sur quoi**. Chaque règle doit être mesurable : « acheter quand ça monte » n’est pas une règle ; « acheter quand la clôture croise au-dessus de la moyenne mobile 50 » en est une.',
+          'Un bon test est aussi **réaliste** : signal calculé à la clôture, exécution à l’ouverture suivante, frais et glissement (slippage) inclus, pas d’effet de levier caché. Les backtests flatteurs oublient souvent ces coûts.',
+          'Essaie dans l’onglet Stratégies (menu Warren) : choisis un modèle, modifie une règle, regarde l’impact sur le résultat.',
+        ],
+        key: ['Quatre éléments : entrée, sortie, risque, univers', 'Règles mesurables', 'Frais et glissement obligatoires'],
+      },
+      {
+        id: 'surapprentissage',
+        title: 'Le piège du surapprentissage',
+        body: [
+          'Si tu testes cent variantes d’une stratégie sur les mêmes données, l’une d’elles paraîtra excellente **par hasard**. C’est le **surapprentissage** (overfitting) : la stratégie épouse le bruit du passé et échoue ensuite. Plus tu as de paramètres, plus le risque augmente.',
+          'Les défenses : séparer les données en **apprentissage** et **test** (comme le fait le constructeur Meridian : 70 % / 30 %), vérifier que la stratégie marche sur **plusieurs actifs** et plusieurs périodes, préférer les règles simples, et se méfier d’un Sharpe trop beau (au-dessus de 3 sur un backtest, c’est suspect).',
+          'L’Arène de Meridian applique cette logique : le score de robustesse récompense la performance sur des données non vues, pas la performance maximale.',
+        ],
+        key: ['Beaucoup d’essais = résultats chanceux', 'Séparer apprentissage et test', 'Résultat trop beau = suspect'],
+      },
+      {
+        id: 'biais',
+        title: 'Les biais qui faussent un backtest',
+        body: [
+          'Le **biais d’anticipation** (look-ahead) : utiliser une information qui n’était pas connue à la date du signal. Le **biais du survivant** : tester seulement les entreprises encore cotées aujourd’hui, en ignorant celles qui ont fait faillite. Le **biais de sélection** : ne montrer que la meilleure période.',
+          'Meridian limite le premier par construction (signal à la clôture, exécution à l’ouverture suivante) mais pas le deuxième : la liste d’actions disponible est celle d’aujourd’hui. Considère donc tout résultat comme indicatif, jamais comme une promesse.',
+          'Dernier réflexe : demande-toi **pourquoi** la stratégie devrait fonctionner. Sans explication économique ou comportementale plausible (une prime de risque, une réaction excessive des investisseurs), un motif trouvé dans les chiffres est probablement du hasard.',
+        ],
+        key: ['Look-ahead, survivant, sélection', 'Toujours chercher le « pourquoi »', 'Backtest = indice, pas preuve'],
+      },
+    ],
+    quiz: [
+      { q: 'Laquelle de ces phrases est une règle de trading mesurable ?', options: ['Acheter quand ça semble monter', 'Acheter quand la clôture dépasse la moyenne mobile 50', 'Acheter les bonnes entreprises', 'Vendre au bon moment'], answer: 1, why: 'Une règle doit pouvoir être calculée sans interprétation.' },
+      { q: 'Qu’est-ce que le surapprentissage ?', options: ['Trop de trades gagnants', 'Une stratégie qui épouse le bruit du passé et échoue ensuite', 'Un type d’ordre', 'Un bon Sharpe'], answer: 1, why: 'Elle est ajustée au passé au point de perdre toute capacité de généralisation.' },
+      { q: 'Pourquoi séparer apprentissage et test ?', options: ['Pour payer moins de frais', 'Pour mesurer la stratégie sur des données qu’elle n’a pas vues', 'Pour doubler le capital', 'C’est obligatoire par la loi'], answer: 1, why: 'Le test non vu est le meilleur indice de robustesse.' },
+      { q: 'Le biais du survivant, c’est…', options: ['Ne tester que les entreprises encore cotées', 'Vendre trop tôt', 'Utiliser un stop', 'Acheter une obligation'], answer: 0, why: 'Les entreprises disparues manquent à l’échantillon, ce qui embellit les résultats.' },
     ],
   },
 ];

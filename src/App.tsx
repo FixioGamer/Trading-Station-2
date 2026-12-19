@@ -104,9 +104,9 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './refcharts';
+import RefChart from './RefChart';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
-import { Logo } from './logo';
+import { Logo } from './Logo';
 import WarrenChat from './WarrenChat';
 import Diagnostic, { installDiagnostics } from './Diagnostic';
 
@@ -115,7 +115,7 @@ const Lab3D = lazy(() => import('./Lab3D'));
 const Academy = lazy(() => import('./Academy'));
 const StrategyLab = lazy(() => import('./StrategyLab'));
 const Briefing = lazy(() => import('./Briefing'));
-const ClassMode = lazy(() => import('./Classmode'));
+const ClassMode = lazy(() => import('./ClassMode'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
@@ -2480,6 +2480,17 @@ function App() {
     ...(isAdmin ? [{ id: 'etat' as AppTab, label: 'État' }] : []),
   ];
 
+  const navGroups: { label: string; items: { id: AppTab; label: string }[] }[] = [
+    { label: 'Marchés', items: [{ id: 'marches', label: 'Marchés' }] },
+    { label: 'Trading', items: [{ id: 'graphique', label: 'Graphique' }, { id: 'portefeuille', label: 'Portefeuille' }, { id: 'ordres', label: 'Ordres' }] },
+    { label: 'Analyse', items: [{ id: 'briefing', label: 'Briefing du jour' }, { id: 'analyse', label: 'Analyse' }, { id: 'alertes', label: 'Alertes' }] },
+    { label: 'Warren', items: [{ id: 'warren', label: 'Warren (IA)' }, { id: 'strategies', label: 'Stratégies' }] },
+    { label: 'Compétition', items: [{ id: 'classement', label: 'Classement' }, { id: 'classe', label: 'Classe' }] },
+    { label: 'Apprendre', items: [{ id: 'academie', label: 'Académie' }, { id: 'lab3d', label: 'Lab 3D' }] },
+    { label: 'État', items: [{ id: 'etat', label: 'État' }] },
+  ];
+  const [navOpen, setNavOpen] = useState<string | null>(null);
+
   const overlayOptions = [
     { label: 'MM 20', active: showMM20, toggle: () => setShowMM20((v) => !v), color: '#f0c35a' },
     { label: 'MM 50', active: showMM50, toggle: () => setShowMM50((v) => !v), color: '#5eb0f0' },
@@ -2909,21 +2920,44 @@ function App() {
           </div>
         </div>
 
-        <nav className="tabs" aria-label="Navigation principale">
-          {navItems.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              className={`tab ${activeTab === item.id ? 'active' : ''}`}
-              aria-current={activeTab === item.id ? 'page' : undefined}
-              onClick={() => setActiveTab(item.id)}
-            >
-              {item.label}
-              {item.id === 'ordres' && pendingOrders.length > 0 && (
-                <span className="tab-count">{pendingOrders.length}</span>
-              )}
-            </button>
-          ))}
+        <nav className="tabs" aria-label="Navigation principale" onMouseLeave={() => setNavOpen(null)}>
+          {navGroups.map((g) => {
+            const items = g.items.filter((i) => navItems.some((n) => n.id === i.id));
+            if (!items.length) return null;
+            const single = items.length === 1;
+            const groupActive = items.some((i) => i.id === activeTab);
+            const badge = items.some((i) => i.id === 'ordres') && pendingOrders.length > 0 ? pendingOrders.length : 0;
+            return (
+              <div className="tab-group" key={g.label}>
+                <button
+                  type="button"
+                  className={`tab ${groupActive ? 'active' : ''}`}
+                  aria-haspopup={single ? undefined : 'menu'}
+                  aria-expanded={single ? undefined : navOpen === g.label}
+                  onClick={() => { if (single) { setActiveTab(items[0].id); setNavOpen(null); } else setNavOpen(navOpen === g.label ? null : g.label); }}
+                >
+                  {single ? items[0].label : `${g.label} ▾`}
+                  {badge > 0 && <span className="tab-count">{badge}</span>}
+                </button>
+                {!single && navOpen === g.label && (
+                  <div className="tab-menu" role="menu">
+                    {items.map((i) => (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        key={i.id}
+                        className={activeTab === i.id ? 'active' : ''}
+                        onClick={() => { setActiveTab(i.id); setNavOpen(null); }}
+                      >
+                        {i.label}
+                        {i.id === 'ordres' && pendingOrders.length > 0 && <span className="tab-count">{pendingOrders.length}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
 
         <div className="header-meta">
@@ -4120,7 +4154,7 @@ function App() {
       </main>
 
       <GuidedTour />
-      <Diagnostic tab={activeTab} />
+      {isAdmin && <Diagnostic tab={activeTab} />}
       {toastStack}
     </div>
   );

@@ -2,6 +2,7 @@
 /* Onglet Académie : cours interactif (modules, quiz, calculateurs, cas historiques avec vrais graphiques). */
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createChart, LineSeries } from 'lightweight-charts';
+import { Compound, Recovery, Payoff, Valuation, PatternTrainer } from './AcademyTools';
 import { MODULES, type CaseStudy, type Lesson, type Module } from './academyData';
 import { dailyReturns } from './Lab3DMath';
 
@@ -290,7 +291,7 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
               )}
             </div>
           ))}
-          <p className="muted ac-soon">D’autres modules arrivent : micro-économie et trading algorithmique.</p>
+          <p className="muted ac-soon">D’autres modules arrivent : options avancées, obligations et psychologie du trader.</p>
         </nav>
 
         <article className="ac-main">
@@ -308,6 +309,11 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
               {lesson.tool === 'sizer' && <Sizer />}
               {lesson.tool === 'expectancy' && <Expectancy />}
               {lesson.tool === 'perf' && <PerfTool equity={equity} />}
+              {lesson.tool === 'compound' && <Compound />}
+              {lesson.tool === 'recovery' && <Recovery />}
+              {lesson.tool === 'payoff' && <Payoff />}
+              {lesson.tool === 'valuation' && <Valuation />}
+              {lesson.tool === 'trainer' && <PatternTrainer />}
               {lesson.study && <CaseChart key={lesson.id} study={lesson.study} />}
               <div className="ac-actions">
                 <button className="lab-btn" onClick={markDone}>{prog.lessons[`${mod.id}:${lesson.id}`] ? 'Leçon suivante →' : 'J’ai compris · leçon suivante →'}</button>

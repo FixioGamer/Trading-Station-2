@@ -1744,3 +1744,21 @@ body {
 .dg-panel textarea{width:100%;background:#070d1a;color:#cfe0ff;border:1px solid rgba(255,255,255,.12);border-radius:8px;font:11px/1.4 ui-monospace,monospace;padding:8px;resize:vertical}
 .dg-row{display:flex;gap:8px}.dg-row button{flex:1;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(90,169,255,.15);color:#fff;cursor:pointer}
 .dg-done{color:#2fbf94}
+
+/* ===== Menu groupé ===== */
+.tab-group{position:relative;display:flex;align-self:stretch}
+.tab-group>.tab{height:100%;cursor:pointer}
+.tab-menu{position:absolute;top:100%;left:0;min-width:190px;z-index:200;background:#0d1526;border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
+.tab-menu button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:#cfe0ff;font:inherit;font-size:14px;cursor:pointer}
+.tab-menu button:hover{background:rgba(90,169,255,.14);color:#fff}
+.tab-menu button.active{background:rgba(90,169,255,.22);color:#fff}
+@media(max-width:800px){.tab-menu{position:fixed;left:8px;right:8px;top:auto;margin-top:2px}}
+
+/* ===== outils Académie (ajouts) ===== */
+.ac-svg{width:100%;height:auto;background:rgba(0,0,0,.25);border-radius:10px}
+.ac-bars{display:flex;flex-direction:column;gap:6px}
+.ac-bar{display:grid;grid-template-columns:60px 1fr 70px;gap:8px;align-items:center;font-size:13px}
+.ac-bar div{height:8px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden}.ac-bar i{display:block;height:100%;background:#ff6b81}
+.ac-choices{display:flex;flex-wrap:wrap;gap:8px}
+.ac-choices .lab-btn.ok{background:rgba(47,191,148,.3);border-color:#2fbf94}.ac-choices .lab-btn.ko{background:rgba(255,107,129,.28);border-color:#ff6b81}
+.ac-tool select{background:#0d1526;color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:8px;font:inherit}

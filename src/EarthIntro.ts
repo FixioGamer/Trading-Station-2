@@ -9,8 +9,15 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const T = 'planets/';
-const SOURCES: Record<'day' | 'night' | 'clouds', string[]> = {
+const HD = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/textures/planets/';
+const HD2 = 'https://raw.githubusercontent.com/mrdoob/three.js/r170/examples/textures/planets/';
+const SOURCES: Record<'day' | 'night' | 'clouds' | 'pack' | 'normal' | 'spec', string[]> = {
+  pack: [HD + 'earth_bump_roughness_clouds_4096.jpg', HD2 + 'earth_bump_roughness_clouds_4096.jpg'],
+  normal: [HD + 'earth_normal_2048.jpg', HD2 + 'earth_normal_2048.jpg'],
+  spec: [HD + 'earth_specular_2048.jpg', HD2 + 'earth_specular_2048.jpg'],
   day: [
+    HD + 'earth_day_4096.jpg',
+    HD2 + 'earth_day_4096.jpg',
     'https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg',
     'https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-blue-marble.jpg',
     'https://threejs.org/examples/textures/planets/earth_atmos_2048.jpg',
@@ -18,6 +25,8 @@ const SOURCES: Record<'day' | 'night' | 'clouds', string[]> = {
     'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_atmos_2048.jpg',
   ],
   night: [
+    HD + 'earth_night_4096.jpg',
+    HD2 + 'earth_night_4096.jpg',
     'https://unpkg.com/three-globe/example/img/earth-night.jpg',
     'https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-night.jpg',
     'https://threejs.org/examples/textures/planets/earth_lights_2048.png',
@@ -30,7 +39,7 @@ const SOURCES: Record<'day' | 'night' | 'clouds', string[]> = {
   ],
 };
 
-function loadTex(kind: 'day' | 'night' | 'clouds', loader: any, timeout = 9000): Promise<any> {
+function loadTex(kind: keyof typeof SOURCES, loader: any, timeout = 9000): Promise<any> {
   const urls = SOURCES[kind];
   const tryAt = (i: number): Promise<any> => {
     if (i >= urls.length) return Promise.reject(new Error('texture introuvable : ' + kind));
@@ -55,13 +64,16 @@ export async function mountEarth(
 ) {
   const loader = new THREE.TextureLoader();
   loader.setCrossOrigin('anonymous');
-  const [day, night, clouds] = await Promise.all([
+  const [day, night, clouds, pack, normalMap, spec] = await Promise.all([
     loadTex('day', loader),
     loadTex('night', loader).catch(() => null),
     loadTex('clouds', loader).catch(() => null),
+    loadTex('pack', loader).catch(() => null),
+    loadTex('normal', loader).catch(() => null),
+    loadTex('spec', loader).catch(() => null),
   ]);
-  const spec = null; // les océans sont détectés par leur couleur dans le shader
-  [day, night, clouds].forEach((t) => { if (t) { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; } });
+  [day, night, clouds].forEach((t) => { if (t) t.colorSpace = THREE.SRGBColorSpace; });
+  [day, night, clouds, pack, normalMap, spec].forEach((t) => { if (t) t.anisotropy = 16; });
 
   const w = host.clientWidth || window.innerWidth, h = host.clientHeight || window.innerHeight;
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -79,52 +91,83 @@ export async function mountEarth(
   root.position.y = 0.16;
   scene.add(root);
 
-  // ---- planète : jour / nuit / océans brillants ----
+  // ---- planète : jour / nuit, relief, océans, nuages ombragés ----
   const earthMat = new THREE.ShaderMaterial({
     uniforms: {
-      uDay: { value: day }, uNight: { value: night ?? day }, uSpec: { value: spec ?? day },
-      uHasNight: { value: night ? 1 : 0 }, uHasSpec: { value: spec ? 1 : 0 }, uSun: { value: sunDir },
+      uDay: { value: day }, uNight: { value: night ?? day }, uSpec: { value: spec ?? day }, uNorm: { value: normalMap ?? day }, uPack: { value: pack ?? day },
+      uHasNight: { value: night ? 1 : 0 }, uHasSpec: { value: spec ? 1 : 0 }, uHasNorm: { value: normalMap ? 1 : 0 }, uHasPack: { value: pack ? 1 : 0 }, uSun: { value: sunDir },
     },
     vertexShader: `varying vec2 vUv; varying vec3 vN; varying vec3 vW;
       void main(){ vUv=uv; vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
-    fragmentShader: `uniform sampler2D uDay,uNight,uSpec; uniform float uHasNight,uHasSpec; uniform vec3 uSun; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+    fragmentShader: `uniform sampler2D uDay,uNight,uSpec,uNorm,uPack; uniform float uHasNight,uHasSpec,uHasNorm,uHasPack; uniform vec3 uSun; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+      vec3 perturb(vec3 N, vec3 p, vec2 uv, vec3 m){
+        vec3 q0=dFdx(p), q1=dFdy(p); vec2 s0=dFdx(uv), s1=dFdy(uv);
+        vec3 q1p=cross(q1,N), q0p=cross(N,q0);
+        vec3 T=q1p*s0.x+q0p*s1.x, B=q1p*s0.y+q0p*s1.y;
+        float det=max(dot(T,T),dot(B,B)); float sc=det==0.?0.:inversesqrt(det);
+        return normalize(T*(m.x*sc)+B*(m.y*sc)+N*m.z);
+      }
       void main(){
-        vec3 n=normalize(vN); vec3 v=normalize(cameraPosition-vW);
+        vec3 n0=normalize(vN); vec3 v=normalize(cameraPosition-vW);
+        vec3 n=n0;
+        if(uHasNorm>0.5){ vec3 m=texture2D(uNorm,vUv).xyz*2.-1.; m.xy*=1.15; n=perturb(n0,vW,vUv,normalize(m)); }
+        float ndl0=dot(n0,uSun);
         float ndl=dot(n,uSun);
-        float k=smoothstep(-0.12,0.22,ndl);
+        float k=smoothstep(-0.10,0.18,ndl0);
         vec3 d=texture2D(uDay,vUv).rgb;
+        float sp= uHasSpec>0.5 ? texture2D(uSpec,vUv).r : clamp((d.b-d.r)*3.2,0.,1.);
+        // ombre portée des nuages sur le sol
+        float cl = uHasPack>0.5 ? texture2D(uPack,vUv+vec2(-0.0016,0.0008)).b : 0.;
+        float shadow = 1.-0.38*cl;
+        // éclairage : diffus doux + léger éclat de relief
+        float diff=max(ndl,0.);
+        vec3 lit=d*(0.16+1.22*diff)*shadow;
+        // les océans foncent légèrement, les terres gardent leur contraste
+        lit=mix(lit, lit*vec3(0.82,0.92,1.0), sp*0.6);
+        // nuit : lumières des villes, masquées par les nuages
         vec3 nt=texture2D(uNight,vUv).rgb;
-        float sp=clamp((d.b-d.r)*3.2,0.,1.);
-        vec3 lit=d*(0.22+1.18*max(ndl,0.));
-        vec3 dark=d*0.05+nt*vec3(1.,.78,.45)*1.7*uHasNight;
+        float ccover = uHasPack>0.5 ? texture2D(uPack,vUv).b : 0.;
+        vec3 dark=d*0.035+nt*vec3(1.,.74,.40)*2.1*uHasNight*(1.-0.75*ccover);
         vec3 col=mix(dark,lit,k);
-        vec3 r=reflect(-uSun,n);
-        col+=vec3(.9,.95,1.)*pow(max(dot(r,v),0.),55.)*sp*0.7*k;
-        float tw=smoothstep(-0.12,0.1,ndl)*(1.-smoothstep(0.1,0.35,ndl)); col+=vec3(1.,.45,.2)*tw*0.22;
-        float fr=pow(1.-max(dot(n,v),0.),3.);
-        col+=vec3(.25,.5,1.)*fr*0.55*(0.35+0.65*k);
+        // reflet du soleil sur les océans
+        vec3 h=normalize(uSun+v);
+        float glint=pow(max(dot(n0,h),0.),90.)*sp;
+        col+=vec3(1.,.93,.80)*glint*1.4*k;
+        col+=vec3(.55,.75,1.)*pow(max(dot(n0,h),0.),14.)*sp*0.10*k;
+        // crépuscule orangé
+        float tw=smoothstep(-0.14,0.08,ndl0)*(1.-smoothstep(0.08,0.32,ndl0)); col+=vec3(1.,.42,.16)*tw*0.30;
+        // diffusion atmosphérique au limbe
+        float fr=pow(1.-max(dot(n0,v),0.),3.2);
+        col+=vec3(.28,.52,1.)*fr*0.75*(0.25+0.75*k);
         gl_FragColor=vec4(col,1.);
 #include <colorspace_fragment>
-
       }`,
   });
-  const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), earthMat);
+  const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 192, 128), earthMat);
   root.add(earth);
 
-  // ---- nuages ----
+  // ---- nuages (canal bleu de la texture 4K si disponible, sinon texture classique) ----
   let cloudMesh: any = null;
-  if (clouds) {
+  if (pack || clouds) {
     cloudMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1.012, 96, 72),
+      new THREE.SphereGeometry(1.010, 128, 96),
       new THREE.ShaderMaterial({
         transparent: true, depthWrite: false,
-        uniforms: { uC: { value: clouds }, uSun: { value: sunDir } },
-        vertexShader: 'varying vec2 vUv; varying vec3 vN; void main(){ vUv=uv; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-        fragmentShader: `uniform sampler2D uC; uniform vec3 uSun; varying vec2 vUv; varying vec3 vN;
-          void main(){ vec4 c=texture2D(uC,vUv); float a=max(c.a,c.r)*0.85; float l=smoothstep(-0.1,0.3,dot(normalize(vN),uSun)); a*=0.15+0.85*l;
-            gl_FragColor=vec4(vec3(1.)*(0.12+0.9*l),a);
+        uniforms: { uC: { value: pack ?? clouds }, uPk: { value: pack ? 1 : 0 }, uSun: { value: sunDir } },
+        vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vW; void main(){ vUv=uv; vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }',
+        fragmentShader: `uniform sampler2D uC; uniform float uPk; uniform vec3 uSun; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+          void main(){
+            vec4 c=texture2D(uC,vUv);
+            float a = uPk>0.5 ? smoothstep(0.08,0.85,c.b) : max(c.a,c.r);
+            vec3 n=normalize(vN); float nd=dot(n,uSun);
+            float l=smoothstep(-0.12,0.30,nd);
+            vec3 v=normalize(cameraPosition-vW);
+            float rim=pow(1.-max(dot(n,v),0.),2.5);
+            a=clamp(a*0.92,0.,1.)*(0.10+0.90*l);
+            vec3 base=vec3(0.94,0.96,1.0)*(0.10+0.95*max(nd,0.))+vec3(1.,.55,.30)*0.12*(1.-l)*l*4.;
+            gl_FragColor=vec4(base+rim*0.08,a);
 #include <colorspace_fragment>
- }`,
+          }`,
       }),
     );
     root.add(cloudMesh);
@@ -138,8 +181,9 @@ export async function mountEarth(
       uniforms: { uSun: { value: sunDir } },
       vertexShader: 'varying vec3 vN; varying vec3 vW; void main(){ vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }',
       fragmentShader: `uniform vec3 uSun; varying vec3 vN; varying vec3 vW;
-        void main(){ vec3 v=normalize(cameraPosition-vW); float d=clamp(abs(dot(vN,v))/0.42,0.,1.); float i=pow(d,1.8)*1.15; float l=0.35+0.65*smoothstep(-0.4,0.5,dot(vN,uSun));
-          gl_FragColor=vec4(vec3(.25,.55,1.)*i*l,i*l);
+        void main(){ vec3 v=normalize(cameraPosition-vW); float d=clamp(abs(dot(vN,v))/0.42,0.,1.); float i=pow(d,2.2)*1.35; float l=0.30+0.70*smoothstep(-0.45,0.55,dot(vN,uSun)); float tw=smoothstep(-0.2,0.25,dot(vN,uSun))*(1.-smoothstep(0.25,0.6,dot(vN,uSun)));
+          vec3 c=mix(vec3(.22,.50,1.),vec3(.45,.75,1.),i)+vec3(1.,.45,.15)*tw*0.5;
+          gl_FragColor=vec4(c*i*l,i*l);
 #include <colorspace_fragment>
  }`,
     }),
@@ -180,7 +224,7 @@ export async function mountEarth(
   try {
     composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
-    composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.55, 0.6, 0.78));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.42, 0.55, 0.82));
     composer.addPass(new OutputPass());
   } catch { composer = null; }
 
@@ -227,7 +271,7 @@ export async function mountEarth(
   return () => {
     cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', onVis);
     scene.traverse((o: any) => { o.geometry?.dispose?.(); const m = o.material; (Array.isArray(m) ? m : [m]).forEach((x: any) => x?.dispose?.()); });
-    [day, night, clouds].forEach((t) => t?.dispose?.());
+    [day, night, clouds, pack, normalMap, spec].forEach((t) => t?.dispose?.());
     composer?.dispose?.(); renderer.dispose();
     if (renderer.domElement.parentNode === host) host.removeChild(renderer.domElement);
   };
