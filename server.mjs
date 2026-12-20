@@ -43,7 +43,7 @@ import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
 import { registerCalendar } from './Calendar.mjs';
 import { registerArena } from './Arena.mjs';
-import { registerClassroom } from './classroom.mjs';
+import { registerClassroom } from './Classroom.mjs';
 import { registerFundamentals } from './Fundamentals.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
