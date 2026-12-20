@@ -42,8 +42,9 @@ import { fileURLToPath } from 'node:url';
 import { UNIVERSE_EXTRA } from './universe.mjs';
 import { registerExtras } from './extras.mjs';
 import { registerCalendar } from './Calendar.mjs';
-import { registerArena } from './Arena.mjs';
-import { registerClassroom } from './Classroom.mjs';
+import { registerArena } from './arena.mjs';
+import { registerClassroom } from './classroom.mjs';
+import { registerFundamentals } from './fundamentals.mjs';
 import { registerIndices } from './indices.mjs';
 import { registerFinancials } from './financials.mjs';
 import { startBot } from './Bot.mjs';
@@ -2418,6 +2419,11 @@ if (SPLIT !== 'bot') {
     registerClassroom(app, { auth, getPool: () => pool, accounts, normalizePseudo, totalEquity: (acc) => totalEquityOf(acc.portfolio, currentFx()) });
   } catch (error) {
     console.error('Mode classe désactivé :', error.message);
+  }
+  try {
+    registerFundamentals(app);
+  } catch (error) {
+    console.error('Fondamentaux désactivés :', error.message);
   }
 }
 registerIndices(app);

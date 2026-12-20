@@ -22,13 +22,13 @@ export type Lesson = {
   title: string;
   body: string[];
   key?: string[];
-  tool?: 'sizer' | 'expectancy' | 'perf' | 'rr' | 'compound' | 'recovery' | 'payoff' | 'valuation' | 'trainer' | 'earnings';
+  tool?: 'taylor' | 'fx' | 'debt' | 'npv' | 'dcf' | 'lbo' | 'bond' | 'option' | 'portfolio' | 'var' | 'sizer' | 'expectancy' | 'perf' | 'rr' | 'compound' | 'recovery' | 'payoff' | 'valuation' | 'trainer' | 'earnings';
   study?: CaseStudy;
 };
 export type Quiz = { q: string; options: string[]; answer: number; why: string };
 export type Module = { part: string; id: string; title: string; level: 'Débutant' | 'Intermédiaire' | 'Avancé'; minutes: number; intro: string; lessons: Lesson[]; quiz: Quiz[] };
 
-export const MODULES: Module[] = [
+const BASE_MODULES: Module[] = [
   /* ================================================================= 1 */
   {
     part: 'Bourse et trading',
@@ -905,3 +905,8 @@ export const MODULES: Module[] = [
     ],
   },
 ];
+
+import { MARCHE_MODULES } from './academyMarche';
+import { ENTREPRISE_MODULES } from './academyEntreprise';
+import { MACRO_MODULES } from './academyMacro';
+export const MODULES: Module[] = [...BASE_MODULES, ...MARCHE_MODULES, ...ENTREPRISE_MODULES, ...MACRO_MODULES];

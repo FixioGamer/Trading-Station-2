@@ -2,22 +2,22 @@
 /* Onglet Académie : cours interactif (modules, quiz, calculateurs, cas historiques avec vrais graphiques). */
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createChart, LineSeries, createSeriesMarkers } from 'lightweight-charts';
-import { Compound, Recovery, Payoff, Valuation, PatternTrainer, Earnings } from './AcademyTools';
+import { Compound, Recovery, Payoff, Valuation, PatternTrainer, Earnings, TaylorTool, FxTool, DebtTool, NpvTool, DcfTool, LboTool, BondTool, OptionTool, PortfolioTool, VarTool } from './AcademyTools';
 import { MODULES, type CaseStudy, type Lesson, type Module } from './academyData';
 import { dailyReturns } from './Lab3DMath';
 
-const PART_ORDER = ['Bourse et trading', 'Analyse d’entreprise', 'Macroéconomie', 'Microéconomie', 'Portefeuille et produits', 'Trading algorithmique'];
+const PART_ORDER = ['Bourse et trading', 'Finance de marché', 'Finance d’entreprise', 'Macro et géopolitique', 'Analyse d’entreprise', 'Macroéconomie', 'Microéconomie', 'Portefeuille et produits', 'Trading algorithmique'];
 const MODS = [...MODULES].sort((a, b) => PART_ORDER.indexOf(a.part) - PART_ORDER.indexOf(b.part));
 
 const KEY = 'meridian.academy.v1';
-type Progress = { lessons: Record<string, boolean>; quiz: Record<string, number> };
+type Progress = { lessons: Record<string, boolean>; quiz: Record<string, number>; exam: Record<string, number> };
 
 function loadProgress(): Progress {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) { const p = JSON.parse(raw); return { lessons: p.lessons ?? {}, quiz: p.quiz ?? {} }; }
+    if (raw) { const p = JSON.parse(raw); return { lessons: p.lessons ?? {}, quiz: p.quiz ?? {}, exam: p.exam ?? {} }; }
   } catch {}
-  return { lessons: {}, quiz: {} };
+  return { lessons: {}, quiz: {}, exam: {} };
 }
 
 /** **gras** et `code` */
@@ -262,11 +262,54 @@ function QuizBlock({ mod, onScore, best }: { mod: Module; onScore: (n: number) =
   );
 }
 
+/* ---------------- examen par partie ---------------- */
+function ExamBlock({ part, best, onScore }: { part: string; best: number | undefined; onScore: (pct: number) => void }) {
+  const [attempt, setAttempt] = useState(0);
+  const pool = useMemo(() => MODS.filter((m) => m.part === part).flatMap((m) => m.quiz.map((q) => ({ ...q, from: m.title }))), [part]);
+  const qs = useMemo(() => {
+    const arr = [...pool];
+    for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; }
+    return arr.slice(0, Math.min(12, arr.length));
+  }, [pool, attempt]);
+  const [ans, setAns] = useState<Record<number, number>>({});
+  const [done, setDone] = useState(false);
+  const score = qs.reduce((s, q, i) => s + (ans[i] === q.answer ? 1 : 0), 0);
+  const pct = Math.round((score / qs.length) * 100);
+  const all = Object.keys(ans).length === qs.length;
+  const verdict = pct >= 80 ? 'Excellent : la partie est maîtrisée.' : pct >= 60 ? 'Validé. Relis les explications des erreurs.' : 'À retravailler : reprends les modules où tu as perdu des points.';
+  return (
+    <div className="ac-quiz">
+      <h3>Examen · {part}{best != null ? ` · meilleur résultat : ${best} %` : ''}</h3>
+      <p className="muted">{qs.length} questions tirées au hasard dans tous les quiz de cette partie. À chaque tentative, le tirage change. Aucune limite de temps, aucune note enregistrée ailleurs que dans ce navigateur.</p>
+      {qs.map((q, i) => (
+        <div key={`${attempt}-${i}`} className="ac-q">
+          <p><b>{i + 1}.</b> <Rich text={q.q} /> <small className="muted">({q.from})</small></p>
+          {q.options.map((o, k) => {
+            const chosen = ans[i] === k;
+            const cls = done ? (k === q.answer ? 'good' : chosen ? 'bad' : '') : chosen ? 'sel' : '';
+            return <button key={k} className={`ac-opt ${cls}`} disabled={done} onClick={() => setAns((x) => ({ ...x, [i]: k }))}>{o}</button>;
+          })}
+          {done && <p className="ac-why"><Rich text={q.why} /></p>}
+        </div>
+      ))}
+      {!done ? (
+        <button className="lab-btn" disabled={!all} onClick={() => { setDone(true); onScore(pct); }}>{all ? 'Valider l’examen' : `Réponds à toutes les questions (${Object.keys(ans).length}/${qs.length})`}</button>
+      ) : (
+        <div className="ac-score">
+          <strong>Résultat : {score} / {qs.length} ({pct} %)</strong> <span>{verdict}</span>
+          <button className="lab-btn" onClick={() => { setAns({}); setDone(false); setAttempt((n) => n + 1); }}>Nouvel examen</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------------- page ---------------- */
 export default function Academy({ equity }: { equity: { t: number; v: number }[] }) {
   const [prog, setProg] = useState<Progress>(loadProgress);
   const [modId, setModId] = useState(MODS[0].id);
   const [lessonId, setLessonId] = useState<string>(MODS[0].lessons[0].id);
+  const [examPart, setExamPart] = useState<string | null>(null);
   const topRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(prog)); } catch {} }, [prog]);
 
@@ -276,12 +319,14 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
   const totalLessons = MODS.reduce((a, m) => a + m.lessons.length, 0);
   const totalDone = MODS.reduce((a, m) => a + doneCount(m), 0);
 
-  const go = (m: string, l: string) => { setModId(m); setLessonId(l); setTimeout(() => topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); };
+  const go = (m: string, l: string) => { setExamPart(null); setModId(m); setLessonId(l); setTimeout(() => topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); };
   const nextOf = () => {
     if (lesson === 'quiz') { const i = MODS.findIndex((m) => m.id === modId); const n = MODS[i + 1]; return n ? () => go(n.id, n.lessons[0].id) : null; }
     const i = mod.lessons.findIndex((l) => l.id === lesson.id);
     return i < mod.lessons.length - 1 ? () => go(mod.id, mod.lessons[i + 1].id) : () => go(mod.id, 'quiz');
   };
+  const resume = () => { for (const m of MODS) { const l = m.lessons.find((x) => !prog.lessons[`${m.id}:${x.id}`]); if (l) { go(m.id, l.id); return; } } };
+  const partStats = (p: string) => { const ms = MODS.filter((m) => m.part === p); const t = ms.reduce((s, m) => s + m.lessons.length, 0); const d = ms.reduce((s, m) => s + doneCount(m), 0); return { t, d }; };
   const markDone = () => { if (lesson !== 'quiz') setProg((p) => ({ ...p, lessons: { ...p.lessons, [`${mod.id}:${lesson.id}`]: true } })); const n = nextOf(); n?.(); };
 
   return (
@@ -289,16 +334,16 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
       <header className="ac-head" ref={topRef}>
         <div>
           <h2>Académie</h2>
-          <p className="muted">Un cours en six parties : bourse et trading, analyse d’entreprise, macroéconomie, microéconomie, portefeuille, algorithmes. Avec des exemples réels sur graphique (1973, 1979, 2008, 2020, 2022). Contenu pédagogique, pas un conseil d’investissement.</p>
+          <p className="muted">Un cursus en neuf parties, de la bourse aux options, de la finance d’entreprise à la macro et la géopolitique, avec des simulateurs, des exemples réels sur graphique (1973, 2008, 2020, 2022) et un examen par partie. Contenu pédagogique, pas un conseil d’investissement.</p>
         </div>
-        <div className="ac-total"><strong>{totalDone}</strong> / {totalLessons} leçons<div className="ac-bar"><i style={{ width: `${(totalDone / totalLessons) * 100}%` }} /></div></div>
+        <div className="ac-total"><strong>{totalDone}</strong> / {totalLessons} leçons<div className="ac-bar"><i style={{ width: `${(totalDone / totalLessons) * 100}%` }} /></div>{totalDone < totalLessons && <button className="lab-btn" onClick={resume}>{totalDone === 0 ? 'Commencer' : 'Reprendre'}</button>}</div>
       </header>
 
       <div className="ac-layout">
         <nav className="ac-nav">
           {MODS.map((m, k) => (
             <div key={m.id} className={`ac-mod ${m.id === modId ? 'on' : ''}`}>
-              {(k === 0 || MODS[k - 1].part !== m.part) && <div className="ac-part">{m.part}</div>}
+              {(k === 0 || MODS[k - 1].part !== m.part) && (<div className="ac-part">{m.part} <small>{partStats(m.part).d}/{partStats(m.part).t}</small><button className={`ac-examlink ${examPart === m.part ? 'on' : ''}`} onClick={() => setExamPart(m.part)}>Examen{prog.exam[m.part] != null ? ` · ${prog.exam[m.part]} %` : ''}</button></div>)}
               <button className="ac-modbtn" onClick={() => go(m.id, m.lessons[0].id)}>
                 <span className="ac-n">{k + 1}</span>
                 <span><b>{m.title}</b><small>{m.level} · {m.minutes} min · {doneCount(m)}/{m.lessons.length}{prog.quiz[m.id] != null ? ` · quiz ${prog.quiz[m.id]}/${m.quiz.length}` : ''}</small></span>
@@ -313,11 +358,12 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
               )}
             </div>
           ))}
-          <p className="muted ac-soon">À venir : obligations, options avancées, psychologie du trader.</p>
         </nav>
 
         <article className="ac-main">
-          {lesson === 'quiz' ? (
+          {examPart ? (
+            <ExamBlock key={examPart} part={examPart} best={prog.exam[examPart]} onScore={(pct) => setProg((p) => ({ ...p, exam: { ...p.exam, [examPart]: Math.max(p.exam[examPart] ?? 0, pct) } }))} />
+          ) : lesson === 'quiz' ? (
             <QuizBlock key={mod.id} mod={mod} best={prog.quiz[mod.id]} onScore={(n) => setProg((p) => ({ ...p, quiz: { ...p.quiz, [mod.id]: Math.max(p.quiz[mod.id] ?? 0, n) } }))} />
           ) : (
             <>
@@ -337,6 +383,16 @@ export default function Academy({ equity }: { equity: { t: number; v: number }[]
               {lesson.tool === 'valuation' && <Valuation />}
               {lesson.tool === 'trainer' && <PatternTrainer />}
               {lesson.tool === 'earnings' && <Earnings />}
+              {lesson.tool === 'taylor' && <TaylorTool />}
+              {lesson.tool === 'fx' && <FxTool />}
+              {lesson.tool === 'debt' && <DebtTool />}
+              {lesson.tool === 'npv' && <NpvTool />}
+              {lesson.tool === 'dcf' && <DcfTool />}
+              {lesson.tool === 'lbo' && <LboTool />}
+              {lesson.tool === 'bond' && <BondTool />}
+              {lesson.tool === 'option' && <OptionTool />}
+              {lesson.tool === 'portfolio' && <PortfolioTool />}
+              {lesson.tool === 'var' && <VarTool />}
               {lesson.study && <CaseChart key={lesson.id} study={lesson.study} />}
               <div className="ac-actions">
                 <button className="lab-btn" onClick={markDone}>{prog.lessons[`${mod.id}:${lesson.id}`] ? 'Leçon suivante →' : 'J’ai compris · leçon suivante →'}</button>

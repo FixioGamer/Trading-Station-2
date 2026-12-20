@@ -104,23 +104,30 @@ import {
 } from './shared';
 import { ApiError, apiRequest, fetchHistoryCached, fetchSnapshots } from './api';
 import { useIndices, formatLevel, type IndexQuote } from './useIndices';
-import RefChart from './refcharts';
+import RefChart from './RefChart';
 import { AlertsPage, AnalysisPage, BidAskStrip, GuidedTour, StatusPage, WarrenThinkPage, useAlerts, useIsAdmin } from './Extras';
-import { Logo } from './logo';
+import { Logo } from './Logo';
 import WarrenChat from './WarrenChat';
 import { useLists, ListBar, AddToList } from './Lists';
 import Diagnostic, { installDiagnostics } from './Diagnostic';
+import Palette from './Palette';
+import Drawings from './Drawings';
 
 installDiagnostics();
 const Lab3D = lazy(() => import('./Lab3D'));
 const Academy = lazy(() => import('./Academy'));
 const StrategyLab = lazy(() => import('./StrategyLab'));
 const Briefing = lazy(() => import('./Briefing'));
-const ClassMode = lazy(() => import('./Classmode'));
+const ClassMode = lazy(() => import('./ClassMode'));
+const Screener = lazy(() => import('./Screener'));
+const Heatmap = lazy(() => import('./Heatmap'));
+const Compare = lazy(() => import('./Compare'));
+const Fiche = lazy(() => import('./Fiche'));
+const Journal = lazy(() => import('./Journal'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'academie' | 'strategies' | 'briefing' | 'classe' | 'etat';
+type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'academie' | 'strategies' | 'briefing' | 'classe' | 'etat' | 'screener' | 'heatmap' | 'comparer' | 'fiche' | 'journal';
 type AppSettings = Settings & { showInRanking?: boolean };
 
 type LbEntry = {
@@ -586,6 +593,11 @@ function SymbolLink({ symbol, name, onOpen }: { symbol: string; name?: string; o
 }
 
 const NAV_ICONS: Record<string, string> = {
+  screener: 'M3 5h18l-7 8v6l-4 2v-8z',
+  heatmap: 'M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z',
+  comparer: 'M3 18l5-7 4 4 9-10M3 21h18',
+  fiche: 'M12 3l8 5v8l-8 5-8-5V8zM12 8v8M8 10l4 2 4-2',
+  journal: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4',
   marches: 'M3 17l5-6 4 3 8-9M3 21h18',
   briefing: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5',
   graphique: 'M4 20V10M10 20V4M16 20v-8M22 20H2',
@@ -2504,14 +2516,20 @@ function App() {
     { id: 'strategies', label: 'Stratégies' },
     { id: 'academie', label: 'Académie' },
     { id: 'classe', label: 'Classe' },
+    { id: 'screener', label: 'Screener' },
+    { id: 'heatmap', label: 'Heatmap' },
+    { id: 'comparer', label: 'Comparer' },
+    { id: 'fiche', label: 'Fiche entreprise' },
+    { id: 'journal', label: 'Journal' },
     { id: 'lab3d', label: 'Lab 3D' },
     ...(isAdmin ? [{ id: 'etat' as AppTab, label: 'État' }] : []),
   ];
 
   const navGroups: { label: string; items: { id: AppTab; label: string }[] }[] = [
     { label: 'Marchés', items: [{ id: 'marches', label: 'Marchés' }] },
-    { label: 'Trading', items: [{ id: 'graphique', label: 'Graphique' }, { id: 'portefeuille', label: 'Portefeuille' }, { id: 'ordres', label: 'Ordres' }] },
+    { label: 'Trading', items: [{ id: 'graphique', label: 'Graphique' }, { id: 'portefeuille', label: 'Portefeuille' }, { id: 'ordres', label: 'Ordres' }, { id: 'journal', label: 'Journal' }] },
     { label: 'Analyse', items: [{ id: 'briefing', label: 'Briefing du jour' }, { id: 'analyse', label: 'Analyse' }, { id: 'alertes', label: 'Alertes' }] },
+    { label: 'Outils', items: [{ id: 'screener', label: 'Screener' }, { id: 'heatmap', label: 'Heatmap' }, { id: 'comparer', label: 'Comparer' }, { id: 'fiche', label: 'Fiche entreprise' }] },
     { label: 'Warren', items: [{ id: 'warren', label: 'Warren (IA)' }, { id: 'strategies', label: 'Stratégies' }] },
     { label: 'Compétition', items: [{ id: 'classement', label: 'Classement' }, { id: 'classe', label: 'Classe' }] },
     { label: 'Apprendre', items: [{ id: 'academie', label: 'Académie' }, { id: 'lab3d', label: 'Lab 3D' }] },
@@ -3013,6 +3031,7 @@ function App() {
         </div>
       </header>
 
+      <Palette tabs={navGroups.flatMap((g) => g.items.map((i) => ({ id: i.id, label: i.label, group: g.label })))} onTab={(id) => setActiveTab(id as AppTab)} onAsset={openChartOf} />
       <main className="page">
         {/* ===================== MARCHÉS ===================== */}
         {activeTab === 'marches' && (
@@ -3373,7 +3392,10 @@ function App() {
                 {apiError && <div className="alert error">{apiError}</div>}
 
                 <div className="legend" ref={legendRef} aria-live="off" />
-                <div className="chart-box" ref={mainContainerRef} />
+                <div className="dw-wrap">
+                  <div className="chart-box" ref={mainContainerRef} />
+                  <Drawings chart={mainChartRef.current} series={candleSeriesRef.current} getBars={() => barsRef.current} storageKey={chartKey} version={mainVersion} />
+                </div>
 
                 <div className="sub-section">
                   <div className="section-title">
@@ -4134,6 +4156,12 @@ function App() {
             <WarrenThinkPage onOpen={openChartOf} />
           </>
         )}
+
+        {activeTab === 'screener' && (<Suspense fallback={<div className="lab-fallback">Chargement…</div>}><Screener onOpen={openChartOf} /></Suspense>)}
+        {activeTab === 'heatmap' && (<Suspense fallback={<div className="lab-fallback">Chargement…</div>}><Heatmap onOpen={openChartOf} /></Suspense>)}
+        {activeTab === 'comparer' && (<Suspense fallback={<div className="lab-fallback">Chargement…</div>}><Compare initial={[selectedAsset.symbol, 'SPY', 'QQQ'].filter((x, i, a) => a.indexOf(x) === i)} /></Suspense>)}
+        {activeTab === 'fiche' && (<Suspense fallback={<div className="lab-fallback">Chargement…</div>}><Fiche initial={selectedAsset?.symbol} /></Suspense>)}
+        {activeTab === 'journal' && (<Suspense fallback={<div className="lab-fallback">Chargement…</div>}><Journal /></Suspense>)}
 
         {activeTab === 'classe' && (
           <Suspense fallback={<div className="lab-fallback">Chargement…</div>}>

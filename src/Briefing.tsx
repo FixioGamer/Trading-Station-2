@@ -62,10 +62,15 @@ export default function Briefing({ onOpen }: { onOpen?: (s: string) => void }) {
   const [earn, setEarn] = useState<any>(null);
   const [news, setNews] = useState<any>(null);
   const [bot, setBot] = useState<any>(null);
+  const [ipo, setIpo] = useState<any>(null);
   const [err, setErr] = useState('');
   const [at, setAt] = useState(0);
 
   const nameOf = useMemo(() => { const m: Record<string, string> = {}; ASSETS.forEach((a: any) => { m[a.symbol] = a.name; }); return m; }, []);
+
+  useEffect(() => {
+    fetch('/api/ipo').then((r) => (r.ok ? r.json() : null)).then(setIpo).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -174,6 +179,17 @@ export default function Briefing({ onOpen }: { onOpen?: (s: string) => void }) {
       </header>
       {err && <p className="ac-warn">{err}</p>}
       {!snap && !err && <p className="muted">Préparation du briefing…</p>}
+
+      {ipo && (
+        <div className="bf-card">
+          <h4>Introductions en bourse à venir</h4>
+          {ipo.available && (ipo.ipos ?? []).length > 0 ? (
+            <ul className="bf-watch">{ipo.ipos.slice(0, 8).map((x: any, i: number) => <li key={i}><b>{x.symbol || '—'}</b> · {x.name} <span className="muted">· {new Date(x.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}{x.price ? ` · ${x.price} $` : ''}{x.exchange ? ` · ${x.exchange}` : ''}</span></li>)}</ul>
+          ) : (
+            <p className="muted">{ipo.available ? 'Aucune introduction annoncée dans les 30 prochains jours.' : 'Indisponible : ajoute la clé gratuite FINNHUB_API_KEY sur le serveur pour activer cette carte.'}</p>
+          )}
+        </div>
+      )}
 
       {recap && recap.length > 0 && (
         <div className="bf-card bf-recap">
