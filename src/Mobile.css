@@ -1,0 +1,103 @@
+/* =========================================================
+   MERIDIAN : adaptation téléphone (portrait et paysage) et tablette
+   À charger en dernier dans main.tsx (après theme.css).
+   ========================================================= */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { overflow-x: hidden; }
+img, svg, canvas, video { max-width: 100%; }
+
+/* ---------- tablette et téléphone ---------- */
+@media (max-width: 900px) {
+  /* en-tête : la deuxième ligne (valeur nette, déconnexion) ne doit plus être coupée */
+  .header-meta { height: auto; min-height: var(--header-h); padding: 8px 14px; gap: 8px 12px; }
+  .equity-figure { padding-left: 12px; }
+  .brand { padding: 0 14px; }
+  .page { padding: 14px 12px calc(84px + env(safe-area-inset-bottom)); }
+
+  /* recherche rapide : simple bouton rond en bas à droite (pas de clavier sur téléphone) */
+  .pal-hint {
+    font-size: 0; gap: 0; padding: 0; width: 48px; height: 48px; border-radius: 50%; justify-content: center;
+    right: 14px; top: auto; bottom: calc(14px + env(safe-area-inset-bottom));
+    background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.45);
+  }
+  .pal-hint kbd { display: none; }
+  .pal-hint::before {
+    content: ''; width: 22px; height: 22px; background: currentColor;
+    -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.5-3.5'/></svg>") center / contain no-repeat;
+            mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.5-3.5'/></svg>") center / contain no-repeat;
+  }
+  .pal { margin-top: -6vh; }
+  .pal input { font-size: 16px; }
+
+  /* zones tactiles : au moins 40 px, et 16 px dans les champs pour éviter le zoom automatique d'iOS */
+  input, select, textarea { font-size: 16px !important; }
+  .btn, .lab-btn, .ls-pill, .dw-btn, .ac-opt, .nav-item, select { min-height: 40px; }
+  .nav-item { min-height: 44px; }
+
+  /* barres de boutons : on défile horizontalement plutôt que de déborder */
+  .segmented { max-width: 100%; overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .segmented::-webkit-scrollbar { display: none; }
+  .segmented button { flex: 0 0 auto; }
+  .period-more { max-width: 100%; }
+
+  /* tableaux : défilement horizontal propre */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .data-table { min-width: 520px; }
+
+  /* graphique */
+  .chart-box { height: clamp(300px, 52vh, 460px); }
+  .sub-chart { max-width: 100%; }
+  .dw-bar { gap: 4px; }
+  .dw-btn { padding: 6px 12px; font-size: 13px; }
+
+  /* fenêtres et panneaux : pleine largeur */
+  .modal, .ex-tour, .ai-panel, .pal { max-width: calc(100vw - 16px); }
+  .modal { width: calc(100vw - 16px); max-height: calc(100dvh - 24px); overflow-y: auto; }
+  .ref-chart { left: 8px; right: 8px; padding: 12px; }
+
+  /* nouvelles pages : une colonne */
+  .tl-head { flex-direction: column; align-items: stretch; gap: 10px; }
+  .jr-row { grid-template-columns: 1fr 1fr; }
+  .hm-wrap, .hm { max-width: 100%; }
+  .fc-scores { grid-template-columns: 1fr 1fr; }
+  .sc-grid, .fc-grid, .cp-grid { grid-template-columns: 1fr; }
+  .ac-main { padding: 12px; }
+  .ac-total { width: 100%; }
+}
+
+/* ---------- petits téléphones ---------- */
+@media (max-width: 480px) {
+  h1 { font-size: 24px; }
+  h2 { font-size: 19px; }
+  .jr-row { grid-template-columns: 1fr; }
+  .fc-scores { grid-template-columns: 1fr 1fr; }
+  .page-head { flex-direction: column; align-items: stretch; gap: 8px; }
+  .head-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .tab-count { font-size: 10px; }
+}
+
+/* ---------- téléphone en paysage : peu de hauteur ---------- */
+@media (max-height: 520px) and (orientation: landscape) {
+  .brand { padding: 0 14px; }
+  .brand, .header-meta { min-height: 0; }
+  .header-meta { padding: 4px 14px; }
+  .nav-item { min-height: 40px; padding: 6px 10px; }
+  .tabs { padding: 4px 8px; }
+  .page { padding: 10px 14px 70px; }
+  .chart-box { height: max(240px, calc(100dvh - 140px)); }
+  .lab-stage { height: calc(100dvh - 130px) !important; }
+  .pal-hint { width: 40px; height: 40px; bottom: 10px; }
+  .modal, .ex-tour, .pal, .ai-panel { max-height: calc(100dvh - 16px); overflow-y: auto; }
+  .pal { margin-top: -10vh; }
+  .intro, .ex-tour { padding: 12px; }
+}
+
+/* ---------- zones sûres (encoche, barre d'accueil) ---------- */
+@supports (padding: env(safe-area-inset-left)) {
+  .page, .brand, .header-meta { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+}
+
+/* ---------- confort tactile ---------- */
+@media (hover: none) {
+  .ls-pill:hover, .btn:hover { filter: none; }
+}
