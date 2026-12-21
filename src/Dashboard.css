@@ -1,0 +1,50 @@
+/* Vue d'ensemble — sobre, tableaux compacts, chiffres à largeur fixe */
+.db { max-width: 1400px; margin: 0 auto; font-variant-numeric: tabular-nums; }
+.db-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.db-head h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; letter-spacing: -.01em; }
+.db-head p { margin: 0; font-size: 13px; }
+.db-date { font-size: 12px; text-align: right; line-height: 1.5; }
+.db-cap { text-transform: capitalize; }
+.db-kpis { display: grid; grid-template-columns: 1.6fr repeat(4, 1fr); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-bottom: 18px; }
+.db-kpi { background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.db-kpi span { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted, #94A3B8); }
+.db-kpi strong { font-size: 18px; font-weight: 600; white-space: nowrap; }
+.db-kpi-main strong { font-size: 26px; }
+.db-kpi small { font-size: 12px; color: var(--muted, #94A3B8); }
+.db .up { color: var(--up); } .db .down { color: var(--down); }
+.db-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: start; }
+.db-card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 0; }
+.db-wide { grid-column: span 2; }
+.db-card-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.db-card h2 { font-size: 13px; font-weight: 600; margin: 0; text-transform: uppercase; letter-spacing: .06em; color: var(--muted, #94A3B8); }
+.db-card h3 { font-size: 12px; font-weight: 500; margin: 12px 0 6px; color: var(--muted, #94A3B8); }
+.db-link { background: none; border: 0; color: var(--accent, #477FE5); font-size: 12px; cursor: pointer; padding: 4px; }
+.db-link:hover { text-decoration: underline; }
+.db-pg { font-size: 13px; margin-bottom: 6px; }
+.db-chart svg { width: 100%; height: 240px; display: block; touch-action: pan-y; }
+.db-tip { font-size: 12px; min-height: 18px; margin-bottom: 4px; }
+.db-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted, #94A3B8); margin-top: 4px; }
+.db-empty { padding: 18px 4px; font-size: 13px; color: var(--muted, #94A3B8); }
+.db-note { font-size: 11px; margin: 12px 0 0; line-height: 1.5; }
+.db-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.db-table td { padding: 8px 4px; border-top: 1px solid var(--border); }
+.db-table tr:first-child td { border-top: 0; }
+.db-table tr { cursor: pointer; }
+.db-table tr:hover td, .db-table tr:focus-visible td { background: rgba(71, 127, 229, .07); }
+.db-table td small { display: block; font-size: 11px; color: var(--muted, #94A3B8); }
+.db-table .num { text-align: right; white-space: nowrap; }
+.db-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.db-bars li { display: grid; grid-template-columns: 110px 1fr 38px; align-items: center; gap: 8px; font-size: 12px; }
+.db-bl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-bt { height: 6px; background: var(--surface-2, #182438); border-radius: 3px; overflow: hidden; }
+.db-bt i { display: block; height: 100%; background: var(--accent, #477FE5); }
+.db-bv { text-align: right; color: var(--muted, #94A3B8); }
+.db-list, .db-news { list-style: none; margin: 0; padding: 0; }
+.db-list li, .db-news li { padding: 9px 0; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.4; }
+.db-list li:first-child, .db-news li:first-child { border-top: 0; }
+.db-list li { cursor: pointer; }
+.db-list small, .db-news small { display: block; font-size: 11px; color: var(--muted, #94A3B8); margin-top: 2px; }
+.db-news a { color: inherit; text-decoration: none; }
+.db-news a:hover { color: var(--accent, #477FE5); }
+@media (max-width: 1100px) { .db-grid { grid-template-columns: repeat(2, 1fr); } .db-wide { grid-column: span 2; } .db-kpis { grid-template-columns: repeat(2, 1fr); } .db-kpi-main { grid-column: span 2; } }
+@media (max-width: 700px) { .db-grid { grid-template-columns: 1fr; } .db-wide { grid-column: auto; } .db-date { text-align: left; } .db-kpi-main strong { font-size: 22px; } .db-chart svg { height: 200px; } }

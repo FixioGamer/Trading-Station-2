@@ -7,6 +7,8 @@ import StationAI from './StationAI'
 import { ServerBanner } from './Extras'
 import './Pro.css'
 import './Theme.css'
+import './Skin.css'
+import './Dashboard.css'
 import './Mobile.css'
 
 const INTRO_KEY = 'ts-intro-seen';

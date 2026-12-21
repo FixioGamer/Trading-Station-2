@@ -124,10 +124,11 @@ const Heatmap = lazy(() => import('./Heatmap'));
 const Compare = lazy(() => import('./Compare'));
 const Fiche = lazy(() => import('./Fiche'));
 const Journal = lazy(() => import('./Journal'));
+const Dashboard = lazy(() => import('./Dashboard'));
 import './App.css';
 
 type PriceLineHandle = ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>;
-type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'academie' | 'strategies' | 'briefing' | 'classe' | 'etat' | 'screener' | 'heatmap' | 'comparer' | 'fiche' | 'journal';
+type AppTab = Tab | 'classement' | 'analyse' | 'alertes' | 'warren' | 'lab3d' | 'academie' | 'strategies' | 'briefing' | 'classe' | 'etat' | 'screener' | 'heatmap' | 'comparer' | 'fiche' | 'journal' | 'accueil';
 type AppSettings = Settings & { showInRanking?: boolean };
 
 type LbEntry = {
@@ -667,7 +668,7 @@ function App() {
 
   /* ---------- navigation et filtres ---------- */
 
-  const [activeTab, setActiveTab] = useState<AppTab>('marches');
+  const [activeTab, setActiveTab] = useState<AppTab>('accueil');
   const [selectedAsset, setSelectedAsset] = useState<Asset>(ASSETS[0]);
   const [period, setPeriod] = useState<Period>('1day');
 
@@ -2504,6 +2505,7 @@ function App() {
             : 'En direct';
 
   const navItems: { id: AppTab; label: string }[] = [
+    { id: 'accueil', label: 'Vue d’ensemble' },
     { id: 'marches', label: 'Marchés' },
     { id: 'briefing', label: 'Briefing' },
     { id: 'graphique', label: 'Graphique' },
@@ -2526,7 +2528,7 @@ function App() {
   ];
 
   const navGroups: { label: string; items: { id: AppTab; label: string }[] }[] = [
-    { label: 'Marchés', items: [{ id: 'marches', label: 'Marchés' }] },
+    { label: 'Aperçu', items: [{ id: 'accueil', label: 'Vue d’ensemble' }, { id: 'marches', label: 'Marchés' }] },
     { label: 'Trading', items: [{ id: 'graphique', label: 'Graphique' }, { id: 'portefeuille', label: 'Portefeuille' }, { id: 'ordres', label: 'Ordres' }, { id: 'journal', label: 'Journal' }] },
     { label: 'Analyse', items: [{ id: 'briefing', label: 'Briefing du jour' }, { id: 'analyse', label: 'Analyse' }, { id: 'alertes', label: 'Alertes' }] },
     { label: 'Outils', items: [{ id: 'screener', label: 'Screener' }, { id: 'heatmap', label: 'Heatmap' }, { id: 'comparer', label: 'Comparer' }, { id: 'fiche', label: 'Fiche entreprise' }] },
@@ -4166,6 +4168,16 @@ function App() {
         {activeTab === 'classe' && (
           <Suspense fallback={<div className="lab-fallback">Chargement…</div>}>
             <ClassMode />
+          </Suspense>
+        )}
+
+        {activeTab === 'accueil' && (
+          <Suspense fallback={<div className="lab-fallback">Chargement…</div>}>
+            <Dashboard
+              pseudo={session?.pseudo ?? ''} equity={equity} totalEquity={metrics.totalEquity} cash={portfolio.cashEUR}
+              exposure={metrics.exposure} unrealized={metrics.unrealized} positions={livePositions} fx={fx}
+              quotes={quoteCache} updatedAt={Math.max(0, ...Object.values(quoteCache).map((q) => q.fetchedAt || 0)) || undefined} favorites={favorites} levels={levels} onOpen={openChartOf} goTo={(t) => setActiveTab(t as AppTab)}
+            />
           </Suspense>
         )}
 

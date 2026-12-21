@@ -1,0 +1,45 @@
+/* =========================================================
+   MERIDIAN : finition institutionnelle (chargée après theme.css)
+   Palette sobre, angles plus francs, tableaux lisibles, chiffres alignés.
+   Ne change aucune fonction : uniquement des variables et du style.
+   ========================================================= */
+:root {
+  --bg: #0B1220; --inset: #080E19; --surface: #131E2E; --raised: #182438; --hover: #1E2C44;
+  --border: #29364A; --border-strong: #3A4A64;
+  --text: #F1F5F9; --text-2: #94A3B8; --text-3: #75849C;
+  --accent: #477FE5; --accent-soft: #14264A; --accent-border: #2F5CAA;
+  --up: #16A783; --up-soft: #0E2A27; --up-border: #17695A;
+  --down: #E05260; --down-soft: #2E1822; --down-border: #7A2F3C;
+  --amber: #E6A23C; --amber-soft: #2C2312; --amber-border: #7A5A1C;
+  --radius: 6px; --radius-sm: 4px;
+  --font: 'Inter', 'Segoe UI', system-ui, sans-serif;
+}
+body { font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+h1 { font-size: 22px; font-weight: 600; }
+h2 { font-size: 16px; }
+h3 { font-size: 14px; }
+
+/* panneaux plats : une seule fine bordure, aucune ombre */
+.card, .panel, .box, section.panel { box-shadow: none; }
+
+/* tableaux : en-tête collant, survol discret, chiffres à droite */
+table { font-variant-numeric: tabular-nums; }
+th { font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); }
+.table-wrap { position: relative; }
+.data-table th, .table-wrap th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.data-table tbody tr:hover td, .table-wrap tbody tr:hover td { background: rgba(71, 127, 229, .06); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* focus clavier bien visible (accessibilité) */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* boutons : sobres, le bleu reste réservé à l'action principale */
+.btn { border-radius: var(--radius-sm); font-weight: 500; }
+.btn-primary { box-shadow: none; }
+
+/* variations financières : vert / rouge uniquement pour les écarts */
+.up, .pos, .gain { color: var(--up); }
+.down, .neg, .loss { color: var(--down); }
+
+/* mouvement réduit si demandé par le système */
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
