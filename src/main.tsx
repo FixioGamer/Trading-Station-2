@@ -5,9 +5,9 @@ import App from './App.tsx'
 import Intro from './Intro'
 import StationAI from './StationAI'
 import { ServerBanner } from './Extras'
-import './pro.css'
-import './theme.css'
-import './mobile.css'
+import './Pro.css'
+import './Theme.css'
+import './Mobile.css'
 
 const INTRO_KEY = 'ts-intro-seen';
 
